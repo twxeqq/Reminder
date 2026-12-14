@@ -1,0 +1,3 @@
+string "app_name" "Заметки"
+string "channel_name" "Напоминания"
+string "channel_desc" "Уведомления о запланированных делах"

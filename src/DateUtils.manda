@@ -1,0 +1,154 @@
+package com.myworks.notes
+
+import java.lang.Integer
+import java.util.Calendar
+
+object DateUtils:
+    static fn pad2(n: i32) -> String:
+        if n < 10:
+            return f"0{n}"
+        return f"{n}"
+
+    static fn dateKey(year: i32, month1: i32, day: i32) -> String = f"{year}-{pad2(month1)}-{pad2(day)}"
+
+    static fn todayKey() -> String:
+        val cal = Calendar.getInstance()
+        val y = cal.get(Calendar.YEAR)
+        val m = cal.get(Calendar.MONTH) + 1
+        val d = cal.get(Calendar.DAY_OF_MONTH)
+        return dateKey(y, m, d)
+
+    static fn addDaysKey(key: String, deltaDays: i32) -> String:
+        val cal = Calendar.getInstance()
+        cal.set(parseYear(key), parseMonth1(key) - 1, parseDay(key), 12, 0, 0)
+        cal.add(Calendar.DAY_OF_MONTH, deltaDays)
+        return dateKey(cal.get(Calendar.YEAR), cal.get(Calendar.MONTH) + 1, cal.get(Calendar.DAY_OF_MONTH))
+
+    static fn parseYear(key: String) -> i32:
+        if key == null or key.length() < 10:
+            return 2026
+        return Integer.parseInt(key.substring(0, 4))
+
+    static fn parseMonth1(key: String) -> i32:
+        if key == null or key.length() < 10:
+            return 1
+        return Integer.parseInt(key.substring(5, 7))
+
+    static fn parseDay(key: String) -> i32:
+        if key == null or key.length() < 10:
+            return 1
+        return Integer.parseInt(key.substring(8, 10))
+
+    static fn formatTime(minutes: i32) -> String:
+        val clamped = minutes < 0 ? 0 : (minutes > 1439 ? 1439 : minutes)
+        val h = clamped / 60
+        val m = clamped % 60
+        return f"{pad2(h)}:{pad2(m)}"
+
+    static fn currentMinutesOfDay() -> i32:
+        val cal = Calendar.getInstance()
+        return cal.get(Calendar.HOUR_OF_DAY) * 60 + cal.get(Calendar.MINUTE)
+
+    static fn computeTriggerMs(dateKey: String, timeMinutes: i32) -> i64:
+        val cal = Calendar.getInstance()
+        val h = timeMinutes / 60
+        val m = timeMinutes % 60
+        cal.set(parseYear(dateKey), parseMonth1(dateKey) - 1, parseDay(dateKey), h, m, 0)
+        cal.set(Calendar.MILLISECOND, 0)
+        return cal.getTimeInMillis()
+
+    static fn monthNameNom(month1: i32) -> String:
+        return when month1:
+            1 -> "Январь"
+            2 -> "Февраль"
+            3 -> "Март"
+            4 -> "Апрель"
+            5 -> "Май"
+            6 -> "Июнь"
+            7 -> "Июль"
+            8 -> "Август"
+            9 -> "Сентябрь"
+            10 -> "Октябрь"
+            11 -> "Ноябрь"
+            12 -> "Декабрь"
+            else -> "Месяц"
+
+    static fn monthNameGen(month1: i32) -> String:
+        return when month1:
+            1 -> "января"
+            2 -> "февраля"
+            3 -> "марта"
+            4 -> "апреля"
+            5 -> "мая"
+            6 -> "июня"
+            7 -> "июля"
+            8 -> "августа"
+            9 -> "сентября"
+            10 -> "октября"
+            11 -> "ноября"
+            12 -> "декабря"
+            else -> ""
+
+    static fn weekdayName(dayOfWeekCal: i32) -> String:
+        return when dayOfWeekCal:
+            Calendar.MONDAY -> "Понедельник"
+            Calendar.TUESDAY -> "Вторник"
+            Calendar.WEDNESDAY -> "Среда"
+            Calendar.THURSDAY -> "Четверг"
+            Calendar.FRIDAY -> "Пятница"
+            Calendar.SATURDAY -> "Суббота"
+            Calendar.SUNDAY -> "Воскресенье"
+            else -> ""
+
+    static fn monthTitle(year: i32, month1: i32) -> String = f"{monthNameNom(month1)} {year}"
+
+    static fn dateTitle(key: String) -> String:
+        val today = todayKey()
+        if key.equals(today):
+            return "Сегодня"
+        val tomorrow = addDaysKey(today, 1)
+        if key.equals(tomorrow):
+            return "Завтра"
+        val yesterday = addDaysKey(today, -1)
+        if key.equals(yesterday):
+            return "Вчера"
+        return f"{parseDay(key)} {monthNameGen(parseMonth1(key))}"
+
+    static fn dateShortChip(key: String) -> String:
+        val today = todayKey()
+        if key.equals(today):
+            return "Сегодня"
+        val tomorrow = addDaysKey(today, 1)
+        if key.equals(tomorrow):
+            return "Завтра"
+        return f"{pad2(parseDay(key))}.{pad2(parseMonth1(key))}.{parseYear(key)}"
+
+    static fn dateSubtitle(key: String) -> String:
+        val cal = Calendar.getInstance()
+        val y = parseYear(key)
+        val m = parseMonth1(key)
+        val d = parseDay(key)
+        cal.set(y, m - 1, d, 12, 0, 0)
+        val wd = weekdayName(cal.get(Calendar.DAY_OF_WEEK))
+        return f"{wd}, {d} {monthNameGen(m)} {y}"
+
+    static fn daysInMonth(year: i32, month1: i32) -> i32:
+        val cal = Calendar.getInstance()
+        cal.set(year, month1 - 1, 1, 12, 0, 0)
+        return cal.getActualMaximum(Calendar.DAY_OF_MONTH)
+
+    static fn firstWeekdayMon0(year: i32, month1: i32) -> i32:
+        val cal = Calendar.getInstance()
+        cal.set(year, month1 - 1, 1, 12, 0, 0)
+        val dow = cal.get(Calendar.DAY_OF_WEEK)
+        # Calendar.SUNDAY=1, MONDAY=2, ..., SATURDAY=7 -> Mon=0..Sun=6
+        return (dow + 5) % 7
+
+test "date utils formatting and parsing":
+    val k = DateUtils.dateKey(2026, 12, 5)
+    assert k.equals("2026-12-05")
+    assert DateUtils.parseYear(k) == 2026
+    assert DateUtils.parseMonth1(k) == 12
+    assert DateUtils.parseDay(k) == 5
+    assert DateUtils.formatTime(9 * 60 + 5).equals("09:05")
+    assert DateUtils.formatTime(1439).equals("23:59")

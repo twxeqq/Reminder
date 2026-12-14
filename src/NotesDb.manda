@@ -1,0 +1,148 @@
+package com.myworks.notes
+
+import android.content: ContentValues, Context
+import android.database.Cursor
+import android.database.sqlite: SQLiteDatabase, SQLiteOpenHelper
+import java.lang: Integer as JInt, Long as JLong
+import java.util: ArrayList, HashSet
+
+class NoteItem:
+    id: i64 = 0
+    title: String = ""
+    dateKey: String = ""
+    timeMinutes: i32 = 0
+    triggerAtMs: i64 = 0
+    done: bool = false
+    stage: i32 = 0
+
+    init(id: i64, title: String, dateKey: String, timeMinutes: i32, triggerAtMs: i64, done: bool, stage: i32):
+        self.id = id
+        self.title = title
+        self.dateKey = dateKey
+        self.timeMinutes = timeMinutes
+        self.triggerAtMs = triggerAtMs
+        self.done = done
+        self.stage = stage
+
+class NotesDbHelper extends SQLiteOpenHelper:
+    static const DB_NAME: String = "daily_notes.db"
+    static const DB_VERSION: i32 = 1
+
+    init(ctx: Context):
+        super(ctx, DB_NAME, null, DB_VERSION)
+
+    override fn onCreate(db: SQLiteDatabase) -> void:
+        db.execSQL("CREATE TABLE IF NOT EXISTS notes (id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL, date_key TEXT NOT NULL, time_minutes INTEGER NOT NULL, trigger_at_ms INTEGER NOT NULL, done INTEGER NOT NULL DEFAULT 0, stage INTEGER NOT NULL DEFAULT 0)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_notes_date ON notes(date_key, time_minutes)")
+
+    override fn onUpgrade(db: SQLiteDatabase, oldVersion: i32, newVersion: i32) -> void:
+        return
+
+class NotesStore:
+    helper: NotesDbHelper
+
+    init(ctx: Context):
+        self.helper = NotesDbHelper(ctx.getApplicationContext())
+
+    static fn readRow(c: Cursor) -> NoteItem:
+        val id = c.getLong(0)
+        val title = c.getString(1)
+        val dateKey = c.getString(2)
+        val mins = c.getInt(3)
+        val trig = c.getLong(4)
+        val done = c.getInt(5) != 0
+        val stage = c.getInt(6)
+        return NoteItem(id, title, dateKey, mins, trig, done, stage)
+
+    fn insertNote(title: String, dateKey: String, timeMinutes: i32, triggerAtMs: i64) -> i64:
+        val db = self.helper.getWritableDatabase()
+        val cv = ContentValues()
+        cv.put("title", title)
+        cv.put("date_key", dateKey)
+        cv.put("time_minutes", JInt.valueOf(timeMinutes))
+        cv.put("trigger_at_ms", JLong.valueOf(triggerAtMs))
+        cv.put("done", JInt.valueOf(0))
+        cv.put("stage", JInt.valueOf(0))
+        return db.insert("notes", null, cv)
+
+    fn updateNote(id: i64, title: String, dateKey: String, timeMinutes: i32, triggerAtMs: i64) -> void:
+        val db = self.helper.getWritableDatabase()
+        val cv = ContentValues()
+        cv.put("title", title)
+        cv.put("date_key", dateKey)
+        cv.put("time_minutes", JInt.valueOf(timeMinutes))
+        cv.put("trigger_at_ms", JLong.valueOf(triggerAtMs))
+        cv.put("stage", JInt.valueOf(0))
+        val args: [String] = [f"{id}"]
+        db.update("notes", cv, "id = ?", args)
+
+    fn setDone(id: i64, done: bool) -> void:
+        val db = self.helper.getWritableDatabase()
+        val cv = ContentValues()
+        cv.put("done", JInt.valueOf(done ? 1 : 0))
+        if done:
+            cv.put("stage", JInt.valueOf(0))
+        val args: [String] = [f"{id}"]
+        db.update("notes", cv, "id = ?", args)
+
+    fn setStage(id: i64, stage: i32) -> void:
+        val db = self.helper.getWritableDatabase()
+        val cv = ContentValues()
+        cv.put("stage", JInt.valueOf(stage))
+        val args: [String] = [f"{id}"]
+        db.update("notes", cv, "id = ?", args)
+
+    fn deleteNote(id: i64) -> void:
+        val db = self.helper.getWritableDatabase()
+        val args: [String] = [f"{id}"]
+        db.delete("notes", "id = ?", args)
+
+    fn getNoteById(id: i64) -> NoteItem:
+        val db = self.helper.getReadableDatabase()
+        val args: [String] = [f"{id}"]
+        val c = db.rawQuery("SELECT id, title, date_key, time_minutes, trigger_at_ms, done, stage FROM notes WHERE id = ? LIMIT 1", args)
+        defer c.close()
+        if c.moveToNext():
+            return readRow(c)
+        return null
+
+    fn getNotesForDate(dateKey: String) -> ArrayList:
+        val out = ArrayList()
+        val db = self.helper.getReadableDatabase()
+        val args: [String] = [dateKey]
+        val c = db.rawQuery("SELECT id, title, date_key, time_minutes, trigger_at_ms, done, stage FROM notes WHERE date_key = ? ORDER BY time_minutes ASC, id ASC", args)
+        defer c.close()
+        while c.moveToNext():
+            out.add(readRow(c))
+        return out
+
+    fn getActiveDatesForMonth(year: i32, month1: i32) -> HashSet:
+        val out = HashSet()
+        val prefix = f"{year}-{DateUtils.pad2(month1)}-%"
+        val db = self.helper.getReadableDatabase()
+        val args: [String] = [prefix]
+        val c = db.rawQuery("SELECT DISTINCT date_key FROM notes WHERE date_key LIKE ? AND done = 0", args)
+        defer c.close()
+        while c.moveToNext():
+            out.add(c.getString(0))
+        return out
+
+    fn getAnyDatesForMonth(year: i32, month1: i32) -> HashSet:
+        val out = HashSet()
+        val prefix = f"{year}-{DateUtils.pad2(month1)}-%"
+        val db = self.helper.getReadableDatabase()
+        val args: [String] = [prefix]
+        val c = db.rawQuery("SELECT DISTINCT date_key FROM notes WHERE date_key LIKE ?", args)
+        defer c.close()
+        while c.moveToNext():
+            out.add(c.getString(0))
+        return out
+
+    fn getPendingNotes() -> ArrayList:
+        val out = ArrayList()
+        val db = self.helper.getReadableDatabase()
+        val c = db.rawQuery("SELECT id, title, date_key, time_minutes, trigger_at_ms, done, stage FROM notes WHERE done = 0", null)
+        defer c.close()
+        while c.moveToNext():
+            out.add(readRow(c))
+        return out

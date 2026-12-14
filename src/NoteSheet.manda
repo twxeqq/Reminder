@@ -1,0 +1,303 @@
+package com.myworks.notes
+
+import android.app: DatePickerDialog, Dialog, TimePickerDialog
+import android.content.Context
+import android.graphics.Typeface
+import android.graphics.drawable.ColorDrawable
+import android.text.InputType
+import android.view: Gravity, View, ViewGroup$LayoutParams as VgLp, Window, WindowManager$LayoutParams as WmLp
+import android.widget: EditText, FrameLayout, FrameLayout$LayoutParams as FrameLp, HorizontalScrollView, LinearLayout, LinearLayout$LayoutParams as LinLp, TextView
+
+interface NoteSheetCallback:
+    fn onNoteSaved(title: String, dateKey: String, timeMinutes: i32, existing: NoteItem) -> void
+    fn onNoteDeleted(existing: NoteItem) -> void
+
+class SheetDraft:
+    dateKey: String = ""
+    minutes: i32 = 0
+
+    init(dateKey: String, minutes: i32):
+        self.dateKey = dateKey
+        self.minutes = minutes
+
+    fn applyPreset(idx: i32) -> void:
+        val today = DateUtils.todayKey()
+        val nowMin = DateUtils.currentMinutesOfDay()
+        if idx == 0:
+            val total = nowMin + 10
+            self.dateKey = total >= 1440 ? DateUtils.addDaysKey(today, 1) : today
+            self.minutes = total % 1440
+        elif idx == 1:
+            val total = nowMin + 60
+            self.dateKey = total >= 1440 ? DateUtils.addDaysKey(today, 1) : today
+            self.minutes = total % 1440
+        elif idx == 2:
+            self.dateKey = today
+            self.minutes = 19 * 60
+        else:
+            self.dateKey = DateUtils.addDaysKey(today, 1)
+            self.minutes = 9 * 60
+
+class NoteSheet:
+    ctx: Context
+    theme: Md3Theme
+    dlg: Dialog
+    draft: SheetDraft
+    existing: NoteItem
+    cb: NoteSheetCallback
+    inputWrap: FrameLayout = null
+    edit: EditText = null
+    dateTv: TextView = null
+    timeTv: TextView = null
+
+    init(ctx: Context, theme: Md3Theme, initialDateKey: String, existing: NoteItem, cb: NoteSheetCallback):
+        self.ctx = ctx
+        self.theme = theme
+        self.existing = existing
+        self.cb = cb
+        self.dlg = Dialog(ctx)
+        var startDate = existing != null ? existing.dateKey : initialDateKey
+        var startMin = existing != null ? existing.timeMinutes : ((DateUtils.currentMinutesOfDay() + 30) % 1440)
+        if existing == null and DateUtils.currentMinutesOfDay() + 30 >= 1440:
+            startDate = DateUtils.addDaysKey(startDate, 1)
+        self.draft = SheetDraft(startDate, startMin)
+
+    static fn show(ctx: Context, theme: Md3Theme, initialDateKey: String, existing: NoteItem, cb: NoteSheetCallback) -> void:
+        val s = NoteSheet(ctx, theme, initialDateKey, existing, cb)
+        s.present()
+
+    fn present() -> void:
+        val ctx = self.ctx
+        val t = self.theme
+        self.dlg.requestWindowFeature(Window.FEATURE_NO_TITLE)
+        self.dlg.setCancelable(true)
+        self.dlg.setCanceledOnTouchOutside(true)
+
+        val sheet = LinearLayout(ctx)
+        sheet.setOrientation(LinearLayout.VERTICAL)
+        sheet.setBackground(t.topRounded(t.surfaceHigh, 28.0f))
+        val hPad = t.dp(20)
+        sheet.setPadding(hPad, t.dp(12), hPad, t.dp(24))
+
+        sheet.addView(self.buildHandle(), self.lpBottom(14, 8))
+        sheet.addView(self.buildHeader(), self.lpWrapBottom(14))
+        sheet.addView(self.buildInput(), self.lpWrapBottom(14))
+        sheet.addView(self.buildDateTimeRow(), self.lpWrapBottom(12))
+        sheet.addView(self.buildPresets(), self.lpWrapBottom(18))
+        sheet.addView(self.buildButtons(), LinLp(VgLp.MATCH_PARENT, VgLp.WRAP_CONTENT))
+
+        self.dlg.setContentView(sheet)
+        val win = self.dlg.getWindow()
+        if win != null:
+            win.setBackgroundDrawable(ColorDrawable(0))
+            win.setGravity(Gravity.BOTTOM)
+            win.setLayout(VgLp.MATCH_PARENT, VgLp.WRAP_CONTENT)
+            win.setSoftInputMode((WmLp.SOFT_INPUT_ADJUST_RESIZE | WmLp.SOFT_INPUT_STATE_VISIBLE))
+        self.dlg.show()
+        self.edit.requestFocus()
+
+    fn lpBottom(heightDp: i32, bottomDp: i32) -> LinLp:
+        val lp = LinLp(VgLp.MATCH_PARENT, self.theme.dp(heightDp))
+        lp.bottomMargin = self.theme.dp(bottomDp)
+        return lp
+
+    fn lpWrapBottom(bottomDp: i32) -> LinLp:
+        val lp = LinLp(VgLp.MATCH_PARENT, VgLp.WRAP_CONTENT)
+        lp.bottomMargin = self.theme.dp(bottomDp)
+        return lp
+
+    fn buildHandle() -> View:
+        val t = self.theme
+        val wrap = FrameLayout(self.ctx)
+        val h = View(self.ctx)
+        h.setBackground(t.rounded(t.outlineVariant, 2.0f))
+        wrap.addView(h, FrameLp(t.dp(36), t.dp(4), Gravity.CENTER))
+        return wrap
+
+    fn buildHeader() -> View:
+        val t = self.theme
+        val header = LinearLayout(self.ctx)
+        header.setOrientation(LinearLayout.HORIZONTAL)
+        header.setGravity(Gravity.CENTER_VERTICAL)
+
+        val titleTv = TextView(self.ctx)
+        titleTv.setText(self.existing != null ? "Редактировать дело" : "Новое напоминание")
+        titleTv.setTextSize(20.0f)
+        titleTv.setTypeface(Typeface.DEFAULT_BOLD)
+        titleTv.setTextColor(t.onSurface)
+        header.addView(titleTv, LinLp(0, VgLp.WRAP_CONTENT, 1.0f))
+
+        if self.existing != null:
+            val delBtn = FrameLayout(self.ctx)
+            delBtn.setBackground(t.rippleRounded(t.errorContainer, 20.0f))
+            delBtn.addView(Md3IconView(self.ctx, Md3Icon.KIND_TRASH, t.onErrorContainer, 2.0f), FrameLp(t.dp(20), t.dp(20), Gravity.CENTER))
+            delBtn.setOnClickListener(|v| => {
+                self.dlg.dismiss()
+                if self.cb != null:
+                    self.cb.onNoteDeleted(self.existing)
+            })
+            header.addView(delBtn, LinLp(t.dp(40), t.dp(40)))
+        return header
+
+    fn buildInput() -> View:
+        val t = self.theme
+        val wrap = FrameLayout(self.ctx)
+        wrap.setBackground(t.roundedStroke(t.surfaceLow, 16.0f, t.dp(1), t.outline))
+        val ph = t.dp(14)
+        val pv = t.dp(10)
+        wrap.setPadding(ph, pv, ph, pv)
+
+        val ed = EditText(self.ctx)
+        ed.setBackground(null)
+        ed.setHint("Что нужно сделать?")
+        ed.setHintTextColor(t.onSurfaceVariant)
+        ed.setTextColor(t.onSurface)
+        ed.setTextSize(16.0f)
+        ed.setInputType((InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES | InputType.TYPE_TEXT_FLAG_MULTI_LINE))
+        ed.setMinLines(2)
+        ed.setMaxLines(4)
+        if self.existing != null:
+            ed.setText(self.existing.title)
+            ed.setSelection(self.existing.title.length())
+        wrap.addView(ed, FrameLp(VgLp.MATCH_PARENT, VgLp.WRAP_CONTENT))
+        self.inputWrap = wrap
+        self.edit = ed
+        return wrap
+
+    fn buildDateTimeRow() -> View:
+        val t = self.theme
+        val dtRow = LinearLayout(self.ctx)
+        dtRow.setOrientation(LinearLayout.HORIZONTAL)
+
+        val dateBtn = self.makeChipButton(Md3Icon.KIND_CALENDAR, DateUtils.dateShortChip(self.draft.dateKey), true)
+        dateBtn.setOnClickListener(|v| => {
+            self.openDatePicker()
+        })
+        val dLp = LinLp(0, VgLp.WRAP_CONTENT, 1.0f)
+        dLp.rightMargin = t.dp(8)
+        dtRow.addView(dateBtn, dLp)
+
+        val timeBtn = self.makeChipButton(Md3Icon.KIND_CLOCK, DateUtils.formatTime(self.draft.minutes), false)
+        timeBtn.setOnClickListener(|v| => {
+            self.openTimePicker()
+        })
+        val tLp = LinLp(0, VgLp.WRAP_CONTENT, 1.0f)
+        tLp.leftMargin = t.dp(4)
+        dtRow.addView(timeBtn, tLp)
+        return dtRow
+
+    fn makeChipButton(iconKind: i32, text: String, isDate: bool) -> LinearLayout:
+        val t = self.theme
+        val btn = LinearLayout(self.ctx)
+        btn.setOrientation(LinearLayout.HORIZONTAL)
+        btn.setGravity(Gravity.CENTER_VERTICAL)
+        btn.setBackground(t.rippleRounded(t.secondaryContainer, 14.0f))
+        btn.setPadding(t.dp(14), t.dp(11), t.dp(14), t.dp(11))
+        btn.addView(Md3IconView(self.ctx, iconKind, t.onSecondaryContainer, 1.9f), LinLp(t.dp(18), t.dp(18)))
+        val tv = TextView(self.ctx)
+        tv.setText(text)
+        tv.setTextSize(14.0f)
+        tv.setTypeface(Typeface.DEFAULT_BOLD)
+        tv.setTextColor(t.onSecondaryContainer)
+        val lp = LinLp(VgLp.WRAP_CONTENT, VgLp.WRAP_CONTENT)
+        lp.leftMargin = t.dp(8)
+        btn.addView(tv, lp)
+        if isDate:
+            self.dateTv = tv
+        else:
+            self.timeTv = tv
+        return btn
+
+    fn buildPresets() -> View:
+        val t = self.theme
+        val scroll = HorizontalScrollView(self.ctx)
+        scroll.setHorizontalScrollBarEnabled(false)
+        val row = LinearLayout(self.ctx)
+        row.setOrientation(LinearLayout.HORIZONTAL)
+        val labels: [String] = ["+10 мин", "+1 час", "19:00", "Завтра 09:00"]
+        var i = 0
+        while i < 4:
+            val idx = i
+            val chip = TextView(self.ctx)
+            chip.setText(labels[idx])
+            chip.setTextSize(13.0f)
+            chip.setTextColor(t.onSurfaceVariant)
+            chip.setBackground(t.rippleOutlined(0x00000000, 10.0f, t.dp(1), t.outlineVariant))
+            chip.setPadding(t.dp(12), t.dp(7), t.dp(12), t.dp(7))
+            chip.setOnClickListener(|v| => {
+                self.draft.applyPreset(idx)
+                self.syncDateTimeLabels()
+            })
+            val cLp = LinLp(VgLp.WRAP_CONTENT, VgLp.WRAP_CONTENT)
+            cLp.rightMargin = t.dp(8)
+            row.addView(chip, cLp)
+            i += 1
+        scroll.addView(row, FrameLp(VgLp.WRAP_CONTENT, VgLp.WRAP_CONTENT))
+        return scroll
+
+    fn buildButtons() -> View:
+        val t = self.theme
+        val row = LinearLayout(self.ctx)
+        row.setOrientation(LinearLayout.HORIZONTAL)
+        row.setGravity(Gravity.END)
+
+        val cancelBtn = TextView(self.ctx)
+        cancelBtn.setText("Отмена")
+        cancelBtn.setTextSize(14.0f)
+        cancelBtn.setTypeface(Typeface.DEFAULT_BOLD)
+        cancelBtn.setTextColor(t.primary)
+        cancelBtn.setBackground(t.rippleRounded(0x00000000, 20.0f))
+        cancelBtn.setPadding(t.dp(18), t.dp(12), t.dp(18), t.dp(12))
+        cancelBtn.setOnClickListener(|v| => {
+            self.dlg.dismiss()
+        })
+        val canLp = LinLp(VgLp.WRAP_CONTENT, VgLp.WRAP_CONTENT)
+        canLp.rightMargin = t.dp(8)
+        row.addView(cancelBtn, canLp)
+
+        val saveBtn = TextView(self.ctx)
+        saveBtn.setText("Сохранить")
+        saveBtn.setTextSize(14.0f)
+        saveBtn.setTypeface(Typeface.DEFAULT_BOLD)
+        saveBtn.setTextColor(t.onPrimary)
+        saveBtn.setBackground(t.rippleRounded(t.primary, 20.0f))
+        saveBtn.setPadding(t.dp(22), t.dp(12), t.dp(22), t.dp(12))
+        saveBtn.setOnClickListener(|v| => {
+            self.onSaveClicked()
+        })
+        row.addView(saveBtn, LinLp(VgLp.WRAP_CONTENT, VgLp.WRAP_CONTENT))
+        return row
+
+    fn onSaveClicked() -> void:
+        val rawText = self.edit.getText().toString().trim()
+        if rawText.isEmpty():
+            val t = self.theme
+            self.inputWrap.setBackground(t.roundedStroke(t.surfaceLow, 16.0f, t.dp(2), t.errorColor))
+            self.edit.setHint("Сначала введи текст дела")
+            return
+        self.dlg.dismiss()
+        if self.cb != null:
+            self.cb.onNoteSaved(rawText, self.draft.dateKey, self.draft.minutes, self.existing)
+
+    fn syncDateTimeLabels() -> void:
+        self.dateTv.setText(DateUtils.dateShortChip(self.draft.dateKey))
+        self.timeTv.setText(DateUtils.formatTime(self.draft.minutes))
+
+    fn openDatePicker() -> void:
+        val y = DateUtils.parseYear(self.draft.dateKey)
+        val m0 = DateUtils.parseMonth1(self.draft.dateKey) - 1
+        val d = DateUtils.parseDay(self.draft.dateKey)
+        val dp = DatePickerDialog(self.ctx, |p, py, pm0, pd| => {
+            self.draft.dateKey = DateUtils.dateKey(py, pm0 + 1, pd)
+            self.syncDateTimeLabels()
+        }, y, m0, d)
+        dp.show()
+
+    fn openTimePicker() -> void:
+        val hh = self.draft.minutes / 60
+        val mm = self.draft.minutes % 60
+        val tp = TimePickerDialog(self.ctx, |p, ph, pm| => {
+            self.draft.minutes = ph * 60 + pm
+            self.syncDateTimeLabels()
+        }, hh, mm, true)
+        tp.show()

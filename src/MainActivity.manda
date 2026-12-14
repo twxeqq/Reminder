@@ -1,0 +1,595 @@
+package com.myworks.notes
+
+import android.app.Activity
+import android.content: Intent, pm.PackageManager
+import android.graphics: Paint, Typeface
+import android.os: Build$VERSION as BuildVersion, Bundle
+import android.view: Gravity, View, ViewGroup$LayoutParams as VgLp, Window, WindowInsets$Type as InsetsType, WindowInsetsController
+import android.widget: FrameLayout, FrameLayout$LayoutParams as FrameLp, LinearLayout, LinearLayout$LayoutParams as LinLp, ScrollView, TextView
+
+@activity(launcher=true, exported=true)
+class MainActivity extends Activity implements DateSelectCallback, NoteSheetCallback:
+    theme: Md3Theme = null
+    store: NotesStore = null
+    selectedDate: String = ""
+    activeTab: i32 = 0
+
+    headerWrap: LinearLayout = null
+    headerTitle: TextView = null
+    headerSub: TextView = null
+    todayChip: TextView = null
+    countBadge: TextView = null
+
+    permBanner: LinearLayout = null
+    notesPage: FrameLayout = null
+    notesList: LinearLayout = null
+    emptyState: LinearLayout = null
+
+    calendarPage: ScrollView = null
+    calendarPanel: CalendarPanel = null
+    calDayHeader: TextView = null
+    calDayList: LinearLayout = null
+
+    navBar: LinearLayout = null
+    tab0Pill: FrameLayout = null
+    tab0Icon: Md3IconView = null
+    tab0Text: TextView = null
+    tab1Pill: FrameLayout = null
+    tab1Icon: Md3IconView = null
+    tab1Text: TextView = null
+
+    init():
+        super()
+
+    override fn onCreate(savedInstanceState: Bundle) -> void:
+        self.requestWindowFeature(Window.FEATURE_NO_TITLE)
+        super.onCreate(savedInstanceState)
+
+        self.theme = Md3Theme(self)
+        self.store = NotesStore(self)
+        ReminderScheduler.ensureChannel(self)
+
+        var startKey = DateUtils.todayKey()
+        if savedInstanceState != null:
+            val savedKey = savedInstanceState.getString("selected_date")
+            if savedKey != null and savedKey.length() == 10:
+                startKey = savedKey
+            self.activeTab = savedInstanceState.getInt("active_tab", 0)
+        val launchIntent = self.getIntent()
+        if launchIntent != null:
+            val fromNotif = launchIntent.getStringExtra(ReminderConst.EXTRA_OPEN_DATE)
+            if fromNotif != null and fromNotif.length() == 10:
+                startKey = fromNotif
+                self.activeTab = 0
+        self.selectedDate = startKey
+
+        self.setupSystemBars()
+        self.buildUi()
+        self.maybeRequestNotificationPermission()
+        self.refreshAll()
+
+    override fn onSaveInstanceState(outState: Bundle) -> void:
+        super.onSaveInstanceState(outState)
+        if outState != null:
+            outState.putString("selected_date", self.selectedDate)
+            outState.putInt("active_tab", self.activeTab)
+
+    override fn onNewIntent(intent: Intent) -> void:
+        super.onNewIntent(intent)
+        if intent != null:
+            val d = intent.getStringExtra(ReminderConst.EXTRA_OPEN_DATE)
+            if d != null and d.length() == 10:
+                self.selectedDate = d
+                self.activeTab = 0
+                self.calendarPanel.setSelectedDate(d)
+                self.refreshAll()
+
+    override fn onResume() -> void:
+        super.onResume()
+        self.updatePermissionBanner()
+        self.refreshAll()
+
+    override fn onRequestPermissionsResult(requestCode: i32, permissions: [String], grantResults: [i32]) -> void:
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        self.updatePermissionBanner()
+
+    fn setupSystemBars() -> void:
+        val t = self.theme
+        val win = self.getWindow()
+        if win == null:
+            return
+        if BuildVersion.SDK_INT >= 30:
+            win.setDecorFitsSystemWindows(false)
+        win.setStatusBarColor(0x00000000)
+        win.setNavigationBarColor(t.surfaceContainer)
+        if BuildVersion.SDK_INT >= 30:
+            val ctrl = win.getInsetsController()
+            if ctrl != null:
+                val mask = (WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS)
+                val valBits = t.isDark ? 0 : mask
+                ctrl.setSystemBarsAppearance(valBits, mask)
+
+    fn buildUi() -> void:
+        val t = self.theme
+        val root = FrameLayout(self)
+        root.setBackgroundColor(t.surface)
+
+        val col = LinearLayout(self)
+        col.setOrientation(LinearLayout.VERTICAL)
+
+        # 1. Top Header
+        val hdr = LinearLayout(self)
+        hdr.setOrientation(LinearLayout.HORIZONTAL)
+        hdr.setGravity(Gravity.CENTER_VERTICAL)
+        hdr.setPadding(t.dp(20), t.dp(18), t.dp(20), t.dp(12))
+
+        val hdrTextCol = LinearLayout(self)
+        hdrTextCol.setOrientation(LinearLayout.VERTICAL)
+
+        val hTitle = TextView(self)
+        hTitle.setTextSize(28.0f)
+        hTitle.setTypeface(Typeface.DEFAULT_BOLD)
+        hTitle.setTextColor(t.onSurface)
+        hdrTextCol.addView(hTitle, LinLp(VgLp.WRAP_CONTENT, VgLp.WRAP_CONTENT))
+        self.headerTitle = hTitle
+
+        val hSub = TextView(self)
+        hSub.setTextSize(14.0f)
+        hSub.setTextColor(t.onSurfaceVariant)
+        val subLp = LinLp(VgLp.WRAP_CONTENT, VgLp.WRAP_CONTENT)
+        subLp.topMargin = t.dp(2)
+        hdrTextCol.addView(hSub, subLp)
+        self.headerSub = hSub
+
+        hdr.addView(hdrTextCol, LinLp(0, VgLp.WRAP_CONTENT, 1.0f))
+
+        # Quick "Сегодня" chip (shown when viewing another date)
+        val tChip = TextView(self)
+        tChip.setText("Сегодня")
+        tChip.setTextSize(13.0f)
+        tChip.setTypeface(Typeface.DEFAULT_BOLD)
+        tChip.setTextColor(t.onPrimaryContainer)
+        tChip.setBackground(t.rippleRounded(t.primaryContainer, 14.0f))
+        tChip.setPadding(t.dp(12), t.dp(7), t.dp(12), t.dp(7))
+        tChip.setOnClickListener(|v| => {
+            val today = DateUtils.todayKey()
+            self.selectedDate = today
+            self.calendarPanel.setSelectedDate(today)
+            self.refreshAll()
+        })
+        val tcLp = LinLp(VgLp.WRAP_CONTENT, VgLp.WRAP_CONTENT)
+        tcLp.rightMargin = t.dp(8)
+        hdr.addView(tChip, tcLp)
+        self.todayChip = tChip
+
+        val badge = TextView(self)
+        badge.setTextSize(13.0f)
+        badge.setTypeface(Typeface.DEFAULT_BOLD)
+        badge.setTextColor(t.onSecondaryContainer)
+        badge.setBackground(t.rounded(t.secondaryContainer, 12.0f))
+        badge.setPadding(theme.dp(11), theme.dp(6), theme.dp(11), theme.dp(6))
+        hdr.addView(badge, LinLp(VgLp.WRAP_CONTENT, VgLp.WRAP_CONTENT))
+        self.countBadge = badge
+
+        self.headerWrap = hdr
+        col.addView(hdr, LinLp(VgLp.MATCH_PARENT, VgLp.WRAP_CONTENT))
+
+        # 2. Optional Notification Permission Banner (Android 13+)
+        val banner = LinearLayout(self)
+        banner.setOrientation(LinearLayout.HORIZONTAL)
+        banner.setGravity(Gravity.CENTER_VERTICAL)
+        banner.setBackground(t.rounded(t.tertiaryContainer, 18.0f))
+        banner.setPadding(t.dp(14), t.dp(10), t.dp(12), t.dp(10))
+        val bMsg = TextView(self)
+        bMsg.setText("Разреши уведомления, чтобы напоминания приходили вовремя")
+        bMsg.setTextSize(13.0f)
+        bMsg.setTextColor(t.onTertiaryContainer)
+        banner.addView(bMsg, LinLp(0, VgLp.WRAP_CONTENT, 1.0f))
+
+        val bBtn = TextView(self)
+        bBtn.setText("Разрешить")
+        bBtn.setTextSize(13.0f)
+        bBtn.setTypeface(Typeface.DEFAULT_BOLD)
+        bBtn.setTextColor(t.onPrimary)
+        bBtn.setBackground(t.rippleRounded(t.primary, 14.0f))
+        bBtn.setPadding(t.dp(12), t.dp(7), t.dp(12), t.dp(7))
+        bBtn.setOnClickListener(|v| => {
+            self.requestNotifNow()
+        })
+        val bbLp = LinLp(VgLp.WRAP_CONTENT, VgLp.WRAP_CONTENT)
+        bbLp.leftMargin = t.dp(10)
+        banner.addView(bBtn, bbLp)
+
+        val bannerLp = LinLp(VgLp.MATCH_PARENT, VgLp.WRAP_CONTENT)
+        bannerLp.leftMargin = t.dp(16)
+        bannerLp.rightMargin = t.dp(16)
+        bannerLp.bottomMargin = t.dp(8)
+        banner.setVisibility(View.GONE)
+        col.addView(banner, bannerLp)
+        self.permBanner = banner
+
+        # 3. Main Content Area (Pages stack)
+        val contentArea = FrameLayout(self)
+
+        # Page 0: Notes Timeline
+        val nPage = FrameLayout(self)
+        val nScroll = ScrollView(self)
+        nScroll.setVerticalScrollBarEnabled(false)
+        val nList = LinearLayout(self)
+        nList.setOrientation(LinearLayout.VERTICAL)
+        nList.setPadding(t.dp(16), t.dp(4), t.dp(16), t.dp(92))
+        nScroll.addView(nList, FrameLp(VgLp.MATCH_PARENT, VgLp.WRAP_CONTENT))
+        nPage.addView(nScroll, FrameLp(VgLp.MATCH_PARENT, VgLp.MATCH_PARENT))
+        self.notesList = nList
+
+        # Empty State
+        val emp = LinearLayout(self)
+        emp.setOrientation(LinearLayout.VERTICAL)
+        emp.setGravity(Gravity.CENTER)
+        emp.setPadding(t.dp(32), t.dp(32), t.dp(32), t.dp(72))
+
+        val empIconBox = FrameLayout(self)
+        empIconBox.setBackground(t.rounded(t.secondaryContainer, 24.0f))
+        empIconBox.addView(Md3IconView(self, Md3Icon.KIND_BELL, t.onSecondaryContainer, 2.0f), FrameLp(t.dp(32), t.dp(32), Gravity.CENTER))
+        val eibLp = LinLp(t.dp(68), t.dp(68))
+        eibLp.bottomMargin = t.dp(16)
+        emp.addView(empIconBox, eibLp)
+
+        val empTitle = TextView(self)
+        empTitle.setText("На этот день дел нет")
+        empTitle.setTextSize(18.0f)
+        empTitle.setTypeface(Typeface.DEFAULT_BOLD)
+        empTitle.setTextColor(t.onSurface)
+        empTitle.setGravity(Gravity.CENTER)
+        emp.addView(empTitle, LinLp(VgLp.WRAP_CONTENT, VgLp.WRAP_CONTENT))
+
+        val empHint = TextView(self)
+        empHint.setText("Нажми +, чтобы добавить напоминание со временем")
+        empHint.setTextSize(14.0f)
+        empHint.setTextColor(t.onSurfaceVariant)
+        empHint.setGravity(Gravity.CENTER)
+        val ehLp = LinLp(VgLp.WRAP_CONTENT, VgLp.WRAP_CONTENT)
+        ehLp.topMargin = t.dp(6)
+        emp.addView(empHint, ehLp)
+
+        nPage.addView(emp, FrameLp(VgLp.MATCH_PARENT, VgLp.MATCH_PARENT))
+        self.emptyState = emp
+        self.notesPage = nPage
+        contentArea.addView(nPage, FrameLp(VgLp.MATCH_PARENT, VgLp.MATCH_PARENT))
+
+        # Page 1: Calendar + Selected day items
+        val cScroll = ScrollView(self)
+        cScroll.setVerticalScrollBarEnabled(false)
+        val cWrap = LinearLayout(self)
+        cWrap.setOrientation(LinearLayout.VERTICAL)
+        cWrap.setPadding(t.dp(16), t.dp(4), t.dp(16), t.dp(92))
+
+        val calPanel = CalendarPanel(self, t, self.store, self.selectedDate, self)
+        self.calendarPanel = calPanel
+        cWrap.addView(calPanel.getView(), LinLp(VgLp.MATCH_PARENT, VgLp.WRAP_CONTENT))
+
+        val cDayHdr = TextView(self)
+        cDayHdr.setTextSize(16.0f)
+        cDayHdr.setTypeface(Typeface.DEFAULT_BOLD)
+        cDayHdr.setTextColor(t.onSurface)
+        val cdhLp = LinLp(VgLp.MATCH_PARENT, VgLp.WRAP_CONTENT)
+        cdhLp.topMargin = t.dp(18)
+        cdhLp.bottomMargin = t.dp(10)
+        cWrap.addView(cDayHdr, cdhLp)
+        self.calDayHeader = cDayHdr
+
+        val cDayList = LinearLayout(self)
+        cDayList.setOrientation(LinearLayout.VERTICAL)
+        cWrap.addView(cDayList, LinLp(VgLp.MATCH_PARENT, VgLp.WRAP_CONTENT))
+        self.calDayList = cDayList
+
+        cScroll.addView(cWrap, FrameLp(VgLp.MATCH_PARENT, VgLp.WRAP_CONTENT))
+        cScroll.setVisibility(View.GONE)
+        self.calendarPage = cScroll
+        contentArea.addView(cScroll, FrameLp(VgLp.MATCH_PARENT, VgLp.MATCH_PARENT))
+
+        col.addView(contentArea, LinLp(VgLp.MATCH_PARENT, 0, 1.0f))
+
+        # 4. MD3 Bottom Navigation Bar (2 buttons: Напоминания & Календарь)
+        val nav = LinearLayout(self)
+        nav.setOrientation(LinearLayout.HORIZONTAL)
+        nav.setBackgroundColor(t.surfaceContainer)
+        nav.setPadding(t.dp(12), t.dp(10), t.dp(12), t.dp(10))
+
+        # Tab 0: Напоминания
+        val tab0 = LinearLayout(self)
+        tab0.setOrientation(LinearLayout.VERTICAL)
+        tab0.setGravity(Gravity.CENTER)
+        val t0Pill = FrameLayout(self)
+        val t0Icon = Md3IconView(self, Md3Icon.KIND_LIST, t.onSecondaryContainer, 2.1f)
+        t0Pill.addView(t0Icon, FrameLp(t.dp(22), t.dp(22), Gravity.CENTER))
+        tab0.addView(t0Pill, LinLp(t.dp(64), t.dp(32)))
+        val t0Txt = TextView(self)
+        t0Txt.setText("Напоминания")
+        t0Txt.setTextSize(12.0f)
+        t0Txt.setGravity(Gravity.CENTER)
+        val t0TxtLp = LinLp(VgLp.WRAP_CONTENT, VgLp.WRAP_CONTENT)
+        t0TxtLp.topMargin = t.dp(4)
+        tab0.addView(t0Txt, t0TxtLp)
+        tab0.setOnClickListener(|v| => {
+            self.switchTab(0)
+        })
+        nav.addView(tab0, LinLp(0, VgLp.WRAP_CONTENT, 1.0f))
+        self.tab0Pill = t0Pill
+        self.tab0Icon = t0Icon
+        self.tab0Text = t0Txt
+
+        # Tab 1: Календарь
+        val tab1 = LinearLayout(self)
+        tab1.setOrientation(LinearLayout.VERTICAL)
+        tab1.setGravity(Gravity.CENTER)
+        val t1Pill = FrameLayout(self)
+        val t1Icon = Md3IconView(self, Md3Icon.KIND_CALENDAR, t.onSurfaceVariant, 2.1f)
+        t1Pill.addView(t1Icon, FrameLp(t.dp(22), t.dp(22), Gravity.CENTER))
+        tab1.addView(t1Pill, LinLp(t.dp(64), t.dp(32)))
+        val t1Txt = TextView(self)
+        t1Txt.setText("Календарь")
+        t1Txt.setTextSize(12.0f)
+        t1Txt.setGravity(Gravity.CENTER)
+        val t1TxtLp = LinLp(VgLp.WRAP_CONTENT, VgLp.WRAP_CONTENT)
+        t1TxtLp.topMargin = t.dp(4)
+        tab1.addView(t1Txt, t1TxtLp)
+        tab1.setOnClickListener(|v| => {
+            self.switchTab(1)
+        })
+        nav.addView(tab1, LinLp(0, VgLp.WRAP_CONTENT, 1.0f))
+        self.tab1Pill = t1Pill
+        self.tab1Icon = t1Icon
+        self.tab1Text = t1Txt
+
+        self.navBar = nav
+        col.addView(nav, LinLp(VgLp.MATCH_PARENT, VgLp.WRAP_CONTENT))
+
+        root.addView(col, FrameLp(VgLp.MATCH_PARENT, VgLp.MATCH_PARENT))
+
+        # 5. MD3 Floating Action Button (+) at bottom-right above Navigation Bar
+        val fab = FrameLayout(self)
+        fab.setBackground(t.rippleRounded(t.primaryContainer, 18.0f))
+        fab.setElevation(t.dpf(6.0f))
+        fab.addView(Md3IconView(self, Md3Icon.KIND_PLUS, t.onPrimaryContainer, 2.4f), FrameLp(t.dp(26), t.dp(26), Gravity.CENTER))
+        fab.setOnClickListener(|v| => {
+            NoteSheet.show(self, self.theme, self.selectedDate, null, self)
+        })
+        val fabLp = FrameLp(t.dp(58), t.dp(58), (Gravity.BOTTOM | Gravity.END))
+        fabLp.rightMargin = t.dp(18)
+        fabLp.bottomMargin = t.dp(88)
+        root.addView(fab, fabLp)
+
+        # Edge-to-edge WindowInsets listener (Android 15/16)
+        if BuildVersion.SDK_INT >= 30:
+            root.setOnApplyWindowInsetsListener(|v, insets| => {
+                val sb = insets.getInsets(InsetsType.statusBars())
+                val nb = insets.getInsets(InsetsType.navigationBars())
+                self.headerWrap.setPadding(t.dp(20), sb.top + t.dp(14), t.dp(20), t.dp(12))
+                self.navBar.setPadding(t.dp(12), t.dp(10), t.dp(12), nb.bottom + t.dp(10))
+                val flp = fab.getLayoutParams() as FrameLp
+                flp.bottomMargin = nb.bottom + t.dp(84)
+                fab.setLayoutParams(flp)
+                insets
+            })
+
+        self.setContentView(root)
+        self.updatePermissionBanner()
+
+    fn maybeRequestNotificationPermission() -> void:
+        if BuildVersion.SDK_INT >= 33:
+            if self.checkSelfPermission("android.permission.POST_NOTIFICATIONS") != PackageManager.PERMISSION_GRANTED:
+                self.requestNotifNow()
+
+    fn requestNotifNow() -> void:
+        if BuildVersion.SDK_INT >= 33:
+            val perms: [String] = ["android.permission.POST_NOTIFICATIONS"]
+            self.requestPermissions(perms, 101)
+
+    fn updatePermissionBanner() -> void:
+        if BuildVersion.SDK_INT >= 33:
+            val granted = self.checkSelfPermission("android.permission.POST_NOTIFICATIONS") == PackageManager.PERMISSION_GRANTED
+            self.permBanner.setVisibility(granted ? View.GONE : View.VISIBLE)
+        else:
+            self.permBanner.setVisibility(View.GONE)
+
+    fn switchTab(tab: i32) -> void:
+        self.activeTab = tab
+        self.refreshAll()
+
+    override fn onDateSelected(dateKey: String) -> void:
+        self.selectedDate = dateKey
+        self.refreshAll()
+
+    override fn onNoteSaved(title: String, dateKey: String, timeMinutes: i32, existing: NoteItem) -> void:
+        val triggerMs = DateUtils.computeTriggerMs(dateKey, timeMinutes)
+        if existing == null:
+            val newId = self.store.insertNote(title, dateKey, timeMinutes, triggerMs)
+            val created = self.store.getNoteById(newId)
+            ReminderScheduler.scheduleInitial(self, created)
+        else:
+            ReminderScheduler.cancel(self, existing.id)
+            self.store.updateNote(existing.id, title, dateKey, timeMinutes, triggerMs)
+            val updated = self.store.getNoteById(existing.id)
+            if updated != null and !updated.done:
+                ReminderScheduler.scheduleInitial(self, updated)
+        self.selectedDate = dateKey
+        self.calendarPanel.setSelectedDate(dateKey)
+        self.refreshAll()
+
+    override fn onNoteDeleted(existing: NoteItem) -> void:
+        if existing != null:
+            ReminderScheduler.cancel(self, existing.id)
+            self.store.deleteNote(existing.id)
+            self.refreshAll()
+
+    fn toggleNoteDone(note: NoteItem) -> void:
+        val newDone = !note.done
+        self.store.setDone(note.id, newDone)
+        if newDone:
+            ReminderScheduler.cancel(self, note.id)
+        else:
+            val fresh = self.store.getNoteById(note.id)
+            ReminderScheduler.scheduleInitial(self, fresh)
+        self.refreshAll()
+
+    fn refreshAll() -> void:
+        val t = self.theme
+        val items = self.store.getNotesForDate(self.selectedDate)
+        val count = items.size()
+
+        # Header & Tab visibility
+        val isToday = self.selectedDate.equals(DateUtils.todayKey())
+        if self.activeTab == 0:
+            self.headerTitle.setText(DateUtils.dateTitle(self.selectedDate))
+            self.headerSub.setText(DateUtils.dateSubtitle(self.selectedDate))
+            self.todayChip.setVisibility(isToday ? View.GONE : View.VISIBLE)
+            self.countBadge.setText(f"{count}")
+            self.countBadge.setVisibility(count > 0 ? View.VISIBLE : View.GONE)
+            self.notesPage.setVisibility(View.VISIBLE)
+            self.calendarPage.setVisibility(View.GONE)
+        else:
+            self.headerTitle.setText("Календарь")
+            self.headerSub.setText("Выбери дату")
+            self.todayChip.setVisibility(isToday ? View.GONE : View.VISIBLE)
+            self.countBadge.setVisibility(View.GONE)
+            self.notesPage.setVisibility(View.GONE)
+            self.calendarPage.setVisibility(View.VISIBLE)
+
+        # Nav bar active state
+        if self.activeTab == 0:
+            self.tab0Pill.setBackground(t.rounded(t.secondaryContainer, 16.0f))
+            self.tab0Icon.setTintColor(t.onSecondaryContainer)
+            self.tab0Text.setTextColor(t.onSurface)
+            self.tab0Text.setTypeface(Typeface.DEFAULT_BOLD)
+            self.tab1Pill.setBackground(null)
+            self.tab1Icon.setTintColor(t.onSurfaceVariant)
+            self.tab1Text.setTextColor(t.onSurfaceVariant)
+            self.tab1Text.setTypeface(null)
+        else:
+            self.tab1Pill.setBackground(t.rounded(t.secondaryContainer, 16.0f))
+            self.tab1Icon.setTintColor(t.onSecondaryContainer)
+            self.tab1Text.setTextColor(t.onSurface)
+            self.tab1Text.setTypeface(Typeface.DEFAULT_BOLD)
+            self.tab0Pill.setBackground(null)
+            self.tab0Icon.setTintColor(t.onSurfaceVariant)
+            self.tab0Text.setTextColor(t.onSurfaceVariant)
+            self.tab0Text.setTypeface(null)
+
+        # Render Notes Timeline
+        self.notesList.removeAllViews()
+        if count == 0:
+            self.emptyState.setVisibility(View.VISIBLE)
+        else:
+            self.emptyState.setVisibility(View.GONE)
+            var i = 0
+            while i < count:
+                val note = items.get(i) as NoteItem
+                val card = self.buildNoteCard(note)
+                val cLp = LinLp(VgLp.MATCH_PARENT, VgLp.WRAP_CONTENT)
+                cLp.bottomMargin = t.dp(10)
+                self.notesList.addView(card, cLp)
+                i += 1
+
+        # Render Calendar Preview List
+        self.calendarPanel.refresh()
+        self.calDayHeader.setText(f"{DateUtils.dateTitle(self.selectedDate)} · {count} дел")
+        self.calDayList.removeAllViews()
+        if count == 0:
+            val noTv = TextView(self)
+            noTv.setText("На выбранную дату дел нет — нажми +, чтобы добавить")
+            noTv.setTextSize(14.0f)
+            noTv.setTextColor(t.onSurfaceVariant)
+            noTv.setPadding(t.dp(4), t.dp(6), t.dp(4), t.dp(16))
+            self.calDayList.addView(noTv, LinLp(VgLp.MATCH_PARENT, VgLp.WRAP_CONTENT))
+        else:
+            var j = 0
+            while j < count:
+                val note = items.get(j) as NoteItem
+                val card = self.buildNoteCard(note)
+                val cLp = LinLp(VgLp.MATCH_PARENT, VgLp.WRAP_CONTENT)
+                cLp.bottomMargin = t.dp(10)
+                self.calDayList.addView(card, cLp)
+                j += 1
+
+    fn buildNoteCard(note: NoteItem) -> View:
+        val t = self.theme
+        val card = LinearLayout(self)
+        card.setOrientation(LinearLayout.HORIZONTAL)
+        card.setGravity(Gravity.CENTER_VERTICAL)
+        val bgCol = note.done ? t.surfaceLow : t.surfaceContainer
+        card.setBackground(t.rippleRounded(bgCol, 20.0f))
+        card.setPadding(t.dp(14), t.dp(14), t.dp(12), t.dp(14))
+
+        # Time pill
+        val timeTv = TextView(self)
+        timeTv.setText(DateUtils.formatTime(note.timeMinutes))
+        timeTv.setTextSize(13.0f)
+        timeTv.setTypeface(Typeface.DEFAULT_BOLD)
+        if note.done:
+            timeTv.setTextColor(t.onSurfaceVariant)
+            timeTv.setBackground(t.rounded(t.surfaceHighest, 12.0f))
+        else:
+            timeTv.setTextColor(t.onPrimaryContainer)
+            timeTv.setBackground(t.rounded(t.primaryContainer, 12.0f))
+        timeTv.setPadding(t.dp(11), t.dp(7), t.dp(11), t.dp(7))
+        val timeLp = LinLp(VgLp.WRAP_CONTENT, VgLp.WRAP_CONTENT)
+        timeLp.rightMargin = t.dp(12)
+        card.addView(timeTv, timeLp)
+
+        # Title + optional repeat status
+        val textCol = LinearLayout(self)
+        textCol.setOrientation(LinearLayout.VERTICAL)
+
+        val titleTv = TextView(self)
+        titleTv.setText(note.title)
+        titleTv.setTextSize(16.0f)
+        if note.done:
+            titleTv.setTextColor(t.onSurfaceVariant)
+            titleTv.setPaintFlags((titleTv.getPaintFlags() | Paint.STRIKE_THRU_TEXT_FLAG))
+        else:
+            titleTv.setTextColor(t.onSurface)
+        textCol.addView(titleTv, LinLp(VgLp.MATCH_PARENT, VgLp.WRAP_CONTENT))
+
+        if note.done:
+            val stTv = TextView(self)
+            stTv.setText("Выполнено")
+            stTv.setTextSize(12.0f)
+            stTv.setTextColor(t.outline)
+            val stLp = LinLp(VgLp.WRAP_CONTENT, VgLp.WRAP_CONTENT)
+            stLp.topMargin = t.dp(2)
+            textCol.addView(stTv, stLp)
+        elif note.stage > 0 and note.stage <= ReminderConst.MAX_REPEATS:
+            val stTv = TextView(self)
+            stTv.setText(f"Повтор {note.stage}/{ReminderConst.MAX_REPEATS} · через 10 мин")
+            stTv.setTextSize(12.0f)
+            stTv.setTypeface(Typeface.DEFAULT_BOLD)
+            stTv.setTextColor(t.primary)
+            val stLp = LinLp(VgLp.WRAP_CONTENT, VgLp.WRAP_CONTENT)
+            stLp.topMargin = t.dp(2)
+            textCol.addView(stTv, stLp)
+
+        card.addView(textCol, LinLp(0, VgLp.WRAP_CONTENT, 1.0f))
+
+        # MD3 Rounded Checkbox Hit Target
+        val checkWrap = FrameLayout(self)
+        checkWrap.setBackground(t.rippleBorderless(20.0f))
+        val box = FrameLayout(self)
+        if note.done:
+            box.setBackground(t.rounded(t.primary, 8.0f))
+            box.addView(Md3IconView(self, Md3Icon.KIND_CHECK, t.onPrimary, 2.3f), FrameLp(t.dp(16), t.dp(16), Gravity.CENTER))
+        else:
+            box.setBackground(t.roundedStroke(0x00000000, 8.0f, t.dp(2), t.outline))
+        checkWrap.addView(box, FrameLp(t.dp(24), t.dp(24), Gravity.CENTER))
+
+        checkWrap.setOnClickListener(|v| => {
+            self.toggleNoteDone(note)
+        })
+        val chkLp = LinLp(t.dp(42), t.dp(42))
+        chkLp.leftMargin = t.dp(6)
+        card.addView(checkWrap, chkLp)
+
+        card.setOnClickListener(|v| => {
+            NoteSheet.show(self, self.theme, self.selectedDate, note, self)
+        })
+        return card

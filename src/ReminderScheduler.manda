@@ -1,0 +1,158 @@
+package com.myworks.notes
+
+@permission("android.permission.POST_NOTIFICATIONS")
+@permission("android.permission.SCHEDULE_EXACT_ALARM")
+@permission("android.permission.USE_EXACT_ALARM")
+@permission("android.permission.RECEIVE_BOOT_COMPLETED")
+@permission("android.permission.VIBRATE")
+
+import android.R as AndroidR
+import android.app: AlarmManager, Notification, Notification$Builder as NotifBuilder, NotificationChannel, NotificationManager, PendingIntent
+import android.content: BroadcastReceiver, Context, Intent
+import android.os.Build$VERSION as BuildVersion
+import java.lang.System
+
+object ReminderConst:
+    const CHANNEL_ID: String = "notes_reminders_v1"
+    const ACTION_REMINDER: String = "com.myworks.notes.ACTION_REMINDER"
+    const ACTION_MARK_DONE: String = "com.myworks.notes.ACTION_MARK_DONE"
+    const EXTRA_NOTE_ID: String = "note_id"
+    const EXTRA_STAGE: String = "stage"
+    const EXTRA_OPEN_DATE: String = "open_date"
+    const REPEAT_INTERVAL_MS: i64 = 600000
+    const MAX_REPEATS: i32 = 3
+
+object ReminderScheduler:
+    static fn ensureChannel(ctx: Context) -> void:
+        val nm = ctx.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        if nm == null:
+            return
+        val ch = NotificationChannel(ReminderConst.CHANNEL_ID, "Напоминания", NotificationManager.IMPORTANCE_HIGH)
+        ch.setDescription("Уведомления о запланированных делах")
+        ch.enableVibration(true)
+        nm.createNotificationChannel(ch)
+
+    static fn buildAlarmPendingIntent(ctx: Context, noteId: i64, stage: i32) -> PendingIntent:
+        val intent = Intent(ctx, ReminderReceiver.class)
+        intent.setAction(ReminderConst.ACTION_REMINDER)
+        intent.putExtra(ReminderConst.EXTRA_NOTE_ID, noteId)
+        intent.putExtra(ReminderConst.EXTRA_STAGE, stage)
+        val reqCode = noteId as i32
+        val flags = (PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE)
+        return PendingIntent.getBroadcast(ctx, reqCode, intent, flags)
+
+    static fn scheduleAt(ctx: Context, noteId: i64, stage: i32, triggerAtMs: i64) -> void:
+        val am = ctx.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+        if am == null:
+            return
+        val pi = buildAlarmPendingIntent(ctx, noteId, stage)
+        val now = System.currentTimeMillis()
+        val target = triggerAtMs < now + 1000 ? now + 1000 : triggerAtMs
+        var canExact = true
+        if BuildVersion.SDK_INT >= 31:
+            canExact = am.canScheduleExactAlarms()
+        if canExact:
+            am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, target, pi)
+        else:
+            am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, target, pi)
+
+    static fn scheduleInitial(ctx: Context, note: NoteItem) -> void:
+        if note == null or note.done:
+            return
+        val now = System.currentTimeMillis()
+        # If scheduled time is in the future (or within 60s), schedule stage 0
+        if note.triggerAtMs >= now - 60000:
+            scheduleAt(ctx, note.id, 0, note.triggerAtMs)
+
+    static fn cancel(ctx: Context, noteId: i64) -> void:
+        val am = ctx.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+        if am != null:
+            val pi = buildAlarmPendingIntent(ctx, noteId, 0)
+            am.cancel(pi)
+            pi.cancel()
+        val nm = ctx.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        if nm != null:
+            nm.cancel(noteId as i32)
+
+    static fn showNotification(ctx: Context, note: NoteItem, stage: i32) -> void:
+        ensureChannel(ctx)
+        val nm = ctx.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        if nm == null:
+            return
+        val theme = Md3Theme(ctx)
+        val openIntent = Intent()
+        openIntent.setClassName(ctx, "com.myworks.notes.MainActivity")
+        openIntent.setFlags((Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP))
+        openIntent.putExtra(ReminderConst.EXTRA_OPEN_DATE, note.dateKey)
+        val piFlags = (PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE)
+        val openPi = PendingIntent.getActivity(ctx, (note.id as i32) + 100000, openIntent, piFlags)
+
+        val doneIntent = Intent(ctx, MarkDoneReceiver.class)
+        doneIntent.setAction(ReminderConst.ACTION_MARK_DONE)
+        doneIntent.putExtra(ReminderConst.EXTRA_NOTE_ID, note.id)
+        val donePi = PendingIntent.getBroadcast(ctx, (note.id as i32) + 200000, doneIntent, piFlags)
+
+        val timeText = DateUtils.formatTime(note.timeMinutes)
+        val body = stage == 0 ? f"Запланировано на {timeText}" : f"Повтор {stage}/{ReminderConst.MAX_REPEATS} · {timeText}"
+
+        val iconRes = ctx.getResources().getIdentifier("ic_stat_note", "drawable", ctx.getPackageName())
+        val smallIcon = iconRes != 0 ? iconRes : AndroidR.drawable.ic_lock_idle_alarm
+        val b = NotifBuilder(ctx, ReminderConst.CHANNEL_ID)
+        b.setSmallIcon(smallIcon)
+        b.setContentTitle(note.title)
+        b.setContentText(body)
+        b.setColor(theme.primary)
+        b.setCategory(Notification.CATEGORY_REMINDER)
+        b.setAutoCancel(true)
+        b.setContentIntent(openPi)
+        b.addAction(0, "Выполнено", donePi)
+
+        nm.notify(note.id as i32, b.build())
+
+@receiver(action="com.myworks.notes.ACTION_REMINDER", exported=false)
+class ReminderReceiver extends BroadcastReceiver:
+    override fn onReceive(ctx: Context, intent: Intent) -> void:
+        if intent == null:
+            return
+        val noteId = intent.getLongExtra(ReminderConst.EXTRA_NOTE_ID, -1)
+        if noteId <= 0:
+            return
+        val stage = intent.getIntExtra(ReminderConst.EXTRA_STAGE, 0)
+        val store = NotesStore(ctx)
+        val note = store.getNoteById(noteId)
+        if note == null or note.done:
+            return
+        ReminderScheduler.showNotification(ctx, note, stage)
+        if stage < ReminderConst.MAX_REPEATS:
+            val nextStage = stage + 1
+            store.setStage(noteId, nextStage)
+            val nextAt = System.currentTimeMillis() + ReminderConst.REPEAT_INTERVAL_MS
+            ReminderScheduler.scheduleAt(ctx, noteId, nextStage, nextAt)
+
+@receiver(action="com.myworks.notes.ACTION_MARK_DONE", exported=false)
+class MarkDoneReceiver extends BroadcastReceiver:
+    override fn onReceive(ctx: Context, intent: Intent) -> void:
+        if intent == null:
+            return
+        val noteId = intent.getLongExtra(ReminderConst.EXTRA_NOTE_ID, -1)
+        if noteId <= 0:
+            return
+        val store = NotesStore(ctx)
+        store.setDone(noteId, true)
+        ReminderScheduler.cancel(ctx, noteId)
+
+@receiver(action="android.intent.action.BOOT_COMPLETED", exported=true)
+class BootReceiver extends BroadcastReceiver:
+    override fn onReceive(ctx: Context, intent: Intent) -> void:
+        val store = NotesStore(ctx)
+        val pending = store.getPendingNotes()
+        val now = System.currentTimeMillis()
+        var i = 0
+        while i < pending.size():
+            val note = pending.get(i) as NoteItem
+            if note.triggerAtMs >= now - 60000:
+                ReminderScheduler.scheduleAt(ctx, note.id, 0, note.triggerAtMs)
+            elif note.stage > 0 and note.stage <= ReminderConst.MAX_REPEATS:
+                # Continue remaining repeat cycle after reboot
+                ReminderScheduler.scheduleAt(ctx, note.id, note.stage, now + 15000)
+            i += 1

@@ -1,0 +1,342 @@
+package com.myworks.notes
+
+import android.R as AndroidR
+import android.content.Context
+import android.content.res: ColorStateList, Configuration
+import android.graphics: Canvas, Paint, Paint$Cap as PaintCap, Paint$Join as PaintJoin, Paint$Style as PaintStyle, Path
+import android.graphics.drawable: Drawable, GradientDrawable, RippleDrawable
+import android.os.Build$VERSION as BuildVersion
+import android.view.View
+
+class Md3Theme:
+    isDark: bool = false
+    primary: i32 = 0xFF6750A4
+    onPrimary: i32 = 0xFFFFFFFF
+    primaryContainer: i32 = 0xFFEADDFF
+    onPrimaryContainer: i32 = 0xFF21005D
+    secondaryContainer: i32 = 0xFFE8DEF8
+    onSecondaryContainer: i32 = 0xFF1D192B
+    tertiaryContainer: i32 = 0xFFFFD8E4
+    onTertiaryContainer: i32 = 0xFF31111D
+    surface: i32 = 0xFFFEF7FF
+    surfaceLow: i32 = 0xFFF7F2FA
+    surfaceContainer: i32 = 0xFFF3EDF7
+    surfaceHigh: i32 = 0xFFECE6F0
+    surfaceHighest: i32 = 0xFFE6E0E9
+    onSurface: i32 = 0xFF1D1B20
+    onSurfaceVariant: i32 = 0xFF49454F
+    outline: i32 = 0xFF79747E
+    outlineVariant: i32 = 0xFFCAC4D0
+    errorColor: i32 = 0xFFB3261E
+    errorContainer: i32 = 0xFFF9DEDC
+    onErrorContainer: i32 = 0xFF410E0B
+    rippleColor: i32 = 0x226750A4
+    density: f32 = 1.0f
+
+    init(ctx: Context):
+        val res = ctx.getResources()
+        self.density = res.getDisplayMetrics().density
+        val cfg = res.getConfiguration()
+        self.isDark = ((cfg.uiMode & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES)
+        val sdk = BuildVersion.SDK_INT
+        if sdk >= 34:
+            self.loadApi34(ctx)
+        elif sdk >= 31:
+            self.loadApi31(ctx)
+        else:
+            self.loadFallback()
+        self.rippleColor = withAlpha(self.primary, 36)
+
+    fn loadApi34(ctx: Context) -> void:
+        if self.isDark:
+            self.primary = ctx.getColor(AndroidR.color.system_primary_dark)
+            self.onPrimary = ctx.getColor(AndroidR.color.system_on_primary_dark)
+            self.primaryContainer = ctx.getColor(AndroidR.color.system_primary_container_dark)
+            self.onPrimaryContainer = ctx.getColor(AndroidR.color.system_on_primary_container_dark)
+            self.secondaryContainer = ctx.getColor(AndroidR.color.system_secondary_container_dark)
+            self.onSecondaryContainer = ctx.getColor(AndroidR.color.system_on_secondary_container_dark)
+            self.tertiaryContainer = ctx.getColor(AndroidR.color.system_tertiary_container_dark)
+            self.onTertiaryContainer = ctx.getColor(AndroidR.color.system_on_tertiary_container_dark)
+            self.surface = ctx.getColor(AndroidR.color.system_surface_dark)
+            self.surfaceLow = ctx.getColor(AndroidR.color.system_surface_container_low_dark)
+            self.surfaceContainer = ctx.getColor(AndroidR.color.system_surface_container_dark)
+            self.surfaceHigh = ctx.getColor(AndroidR.color.system_surface_container_high_dark)
+            self.surfaceHighest = ctx.getColor(AndroidR.color.system_surface_container_highest_dark)
+            self.onSurface = ctx.getColor(AndroidR.color.system_on_surface_dark)
+            self.onSurfaceVariant = ctx.getColor(AndroidR.color.system_on_surface_variant_dark)
+            self.outline = ctx.getColor(AndroidR.color.system_outline_dark)
+            self.outlineVariant = ctx.getColor(AndroidR.color.system_outline_variant_dark)
+            self.errorColor = ctx.getColor(AndroidR.color.system_error_dark)
+            self.errorContainer = ctx.getColor(AndroidR.color.system_error_container_dark)
+            self.onErrorContainer = ctx.getColor(AndroidR.color.system_on_error_container_dark)
+        else:
+            self.primary = ctx.getColor(AndroidR.color.system_primary_light)
+            self.onPrimary = ctx.getColor(AndroidR.color.system_on_primary_light)
+            self.primaryContainer = ctx.getColor(AndroidR.color.system_primary_container_light)
+            self.onPrimaryContainer = ctx.getColor(AndroidR.color.system_on_primary_container_light)
+            self.secondaryContainer = ctx.getColor(AndroidR.color.system_secondary_container_light)
+            self.onSecondaryContainer = ctx.getColor(AndroidR.color.system_on_secondary_container_light)
+            self.tertiaryContainer = ctx.getColor(AndroidR.color.system_tertiary_container_light)
+            self.onTertiaryContainer = ctx.getColor(AndroidR.color.system_on_tertiary_container_light)
+            self.surface = ctx.getColor(AndroidR.color.system_surface_light)
+            self.surfaceLow = ctx.getColor(AndroidR.color.system_surface_container_low_light)
+            self.surfaceContainer = ctx.getColor(AndroidR.color.system_surface_container_light)
+            self.surfaceHigh = ctx.getColor(AndroidR.color.system_surface_container_high_light)
+            self.surfaceHighest = ctx.getColor(AndroidR.color.system_surface_container_highest_light)
+            self.onSurface = ctx.getColor(AndroidR.color.system_on_surface_light)
+            self.onSurfaceVariant = ctx.getColor(AndroidR.color.system_on_surface_variant_light)
+            self.outline = ctx.getColor(AndroidR.color.system_outline_light)
+            self.outlineVariant = ctx.getColor(AndroidR.color.system_outline_variant_light)
+            self.errorColor = ctx.getColor(AndroidR.color.system_error_light)
+            self.errorContainer = ctx.getColor(AndroidR.color.system_error_container_light)
+            self.onErrorContainer = ctx.getColor(AndroidR.color.system_on_error_container_light)
+
+    fn loadApi31(ctx: Context) -> void:
+        if self.isDark:
+            self.primary = ctx.getColor(AndroidR.color.system_accent1_200)
+            self.onPrimary = ctx.getColor(AndroidR.color.system_accent1_800)
+            self.primaryContainer = ctx.getColor(AndroidR.color.system_accent1_700)
+            self.onPrimaryContainer = ctx.getColor(AndroidR.color.system_accent1_100)
+            self.secondaryContainer = ctx.getColor(AndroidR.color.system_accent2_700)
+            self.onSecondaryContainer = ctx.getColor(AndroidR.color.system_accent2_100)
+            self.tertiaryContainer = ctx.getColor(AndroidR.color.system_accent3_700)
+            self.onTertiaryContainer = ctx.getColor(AndroidR.color.system_accent3_100)
+            self.surface = ctx.getColor(AndroidR.color.system_neutral1_900)
+            self.surfaceLow = ctx.getColor(AndroidR.color.system_neutral1_800)
+            self.surfaceContainer = ctx.getColor(AndroidR.color.system_neutral1_800)
+            self.surfaceHigh = ctx.getColor(AndroidR.color.system_neutral1_700)
+            self.surfaceHighest = ctx.getColor(AndroidR.color.system_neutral1_700)
+            self.onSurface = ctx.getColor(AndroidR.color.system_neutral1_100)
+            self.onSurfaceVariant = ctx.getColor(AndroidR.color.system_neutral2_200)
+            self.outline = ctx.getColor(AndroidR.color.system_neutral2_400)
+            self.outlineVariant = ctx.getColor(AndroidR.color.system_neutral2_700)
+            self.errorColor = 0xFFF2B8B5
+            self.errorContainer = 0xFF8C1D18
+            self.onErrorContainer = 0xFFF9DEDC
+        else:
+            self.primary = ctx.getColor(AndroidR.color.system_accent1_600)
+            self.onPrimary = 0xFFFFFFFF
+            self.primaryContainer = ctx.getColor(AndroidR.color.system_accent1_100)
+            self.onPrimaryContainer = ctx.getColor(AndroidR.color.system_accent1_900)
+            self.secondaryContainer = ctx.getColor(AndroidR.color.system_accent2_100)
+            self.onSecondaryContainer = ctx.getColor(AndroidR.color.system_accent2_900)
+            self.tertiaryContainer = ctx.getColor(AndroidR.color.system_accent3_100)
+            self.onTertiaryContainer = ctx.getColor(AndroidR.color.system_accent3_900)
+            self.surface = ctx.getColor(AndroidR.color.system_neutral1_10)
+            self.surfaceLow = ctx.getColor(AndroidR.color.system_neutral1_50)
+            self.surfaceContainer = ctx.getColor(AndroidR.color.system_neutral1_100)
+            self.surfaceHigh = ctx.getColor(AndroidR.color.system_neutral1_100)
+            self.surfaceHighest = ctx.getColor(AndroidR.color.system_neutral1_200)
+            self.onSurface = ctx.getColor(AndroidR.color.system_neutral1_900)
+            self.onSurfaceVariant = ctx.getColor(AndroidR.color.system_neutral2_700)
+            self.outline = ctx.getColor(AndroidR.color.system_neutral2_500)
+            self.outlineVariant = ctx.getColor(AndroidR.color.system_neutral2_200)
+            self.errorColor = 0xFFB3261E
+            self.errorContainer = 0xFFF9DEDC
+            self.onErrorContainer = 0xFF410E0B
+
+    fn loadFallback() -> void:
+        if self.isDark:
+            self.primary = 0xFFD0BCFF
+            self.onPrimary = 0xFF381E72
+            self.primaryContainer = 0xFF4F378B
+            self.onPrimaryContainer = 0xFFEADDFF
+            self.secondaryContainer = 0xFF4A4458
+            self.onSecondaryContainer = 0xFFE8DEF8
+            self.tertiaryContainer = 0xFF633B48
+            self.onTertiaryContainer = 0xFFFFD8E4
+            self.surface = 0xFF141218
+            self.surfaceLow = 0xFF1D1B20
+            self.surfaceContainer = 0xFF211F26
+            self.surfaceHigh = 0xFF2B2930
+            self.surfaceHighest = 0xFF36343B
+            self.onSurface = 0xFFE6E0E9
+            self.onSurfaceVariant = 0xFFCAC4D0
+            self.outline = 0xFF938F99
+            self.outlineVariant = 0xFF49454F
+            self.errorColor = 0xFFF2B8B5
+            self.errorContainer = 0xFF8C1D18
+            self.onErrorContainer = 0xFFF9DEDC
+
+    fn dp(v: i32) -> i32:
+        val px = (v as f32) * self.density + 0.5f
+        return px as i32
+
+    fn dpf(v: f32) -> f32 = v * self.density
+
+    static fn withAlpha(color: i32, alpha: i32) -> i32:
+        val a = alpha < 0 ? 0 : (alpha > 255 ? 255 : alpha)
+        return ((color & 0x00FFFFFF) | (a << 24))
+
+    fn rounded(bg: i32, radiusDp: f32) -> GradientDrawable:
+        val d = GradientDrawable()
+        d.setColor(bg)
+        d.setCornerRadius(self.dpf(radiusDp))
+        return d
+
+    fn roundedStroke(bg: i32, radiusDp: f32, strokePx: i32, strokeColor: i32) -> GradientDrawable:
+        val d = GradientDrawable()
+        d.setColor(bg)
+        d.setCornerRadius(self.dpf(radiusDp))
+        d.setStroke(strokePx, strokeColor)
+        return d
+
+    fn topRounded(bg: i32, radiusDp: f32) -> GradientDrawable:
+        val r = self.dpf(radiusDp)
+        val d = GradientDrawable()
+        d.setColor(bg)
+        val radii = [r, r, r, r, 0.0f, 0.0f, 0.0f, 0.0f]
+        d.setCornerRadii(radii)
+        return d
+
+    fn ripple(content: Drawable, radiusDp: f32) -> RippleDrawable:
+        val mask = self.rounded(0xFFFFFFFF, radiusDp)
+        val csl = ColorStateList.valueOf(self.rippleColor)
+        return RippleDrawable(csl, content, mask)
+
+    fn rippleRounded(bg: i32, radiusDp: f32) -> Drawable:
+        val content = self.rounded(bg, radiusDp)
+        return self.ripple(content, radiusDp)
+
+    fn rippleOutlined(bg: i32, radiusDp: f32, strokePx: i32, strokeColor: i32) -> Drawable:
+        val content = self.roundedStroke(bg, radiusDp, strokePx, strokeColor)
+        return self.ripple(content, radiusDp)
+
+    fn rippleBorderless(radiusDp: f32) -> Drawable:
+        val mask = self.rounded(0xFFFFFFFF, radiusDp)
+        val csl = ColorStateList.valueOf(self.rippleColor)
+        return RippleDrawable(csl, null, mask)
+
+object Md3Icon:
+    const KIND_LIST: i32 = 1
+    const KIND_CALENDAR: i32 = 2
+    const KIND_PLUS: i32 = 3
+    const KIND_CHECK: i32 = 4
+    const KIND_LEFT: i32 = 5
+    const KIND_RIGHT: i32 = 6
+    const KIND_BELL: i32 = 7
+    const KIND_TRASH: i32 = 8
+    const KIND_CLOCK: i32 = 9
+
+class Md3IconView extends View:
+    kind: i32 = 1
+    tint: i32 = 0xFF000000
+    strokeDp: f32 = 2.0f
+    density: f32 = 1.0f
+    paint: Paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    path: Path = Path()
+
+    init(ctx: Context, kind: i32, tint: i32, strokeDp: f32 = 2.0f):
+        super(ctx)
+        self.kind = kind
+        self.tint = tint
+        self.strokeDp = strokeDp
+        self.density = ctx.getResources().getDisplayMetrics().density
+
+    fn setTintColor(c: i32) -> void:
+        self.tint = c
+        self.invalidate()
+
+    override fn onDraw(canvas: Canvas) -> void:
+        val w = self.getWidth() as f32
+        val h = self.getHeight() as f32
+        if w <= 0.0f or h <= 0.0f:
+            return
+        val s = w < h ? w : h
+        val ox = (w - s) * 0.5f
+        val oy = (h - s) * 0.5f
+        val p = self.paint
+        p.reset()
+        p.setAntiAlias(true)
+        p.setColor(self.tint)
+        p.setStyle(PaintStyle.STROKE)
+        p.setStrokeCap(PaintCap.ROUND)
+        p.setStrokeJoin(PaintJoin.ROUND)
+        p.setStrokeWidth(self.strokeDp * self.density)
+
+        val k = self.kind
+        if k == Md3Icon.KIND_PLUS:
+            val cx = ox + s * 0.5f
+            val cy = oy + s * 0.5f
+            val r = s * 0.28f
+            canvas.drawLine(cx - r, cy, cx + r, cy, p)
+            canvas.drawLine(cx, cy - r, cx, cy + r, p)
+        elif k == Md3Icon.KIND_CHECK:
+            val path = self.path
+            path.reset()
+            path.moveTo(ox + s * 0.24f, oy + s * 0.52f)
+            path.lineTo(ox + s * 0.43f, oy + s * 0.70f)
+            path.lineTo(ox + s * 0.76f, oy + s * 0.32f)
+            canvas.drawPath(path, p)
+        elif k == Md3Icon.KIND_LEFT:
+            val path = self.path
+            path.reset()
+            path.moveTo(ox + s * 0.60f, oy + s * 0.24f)
+            path.lineTo(ox + s * 0.36f, oy + s * 0.50f)
+            path.lineTo(ox + s * 0.60f, oy + s * 0.76f)
+            canvas.drawPath(path, p)
+        elif k == Md3Icon.KIND_RIGHT:
+            val path = self.path
+            path.reset()
+            path.moveTo(ox + s * 0.40f, oy + s * 0.24f)
+            path.lineTo(ox + s * 0.64f, oy + s * 0.50f)
+            path.lineTo(ox + s * 0.40f, oy + s * 0.76f)
+            canvas.drawPath(path, p)
+        elif k == Md3Icon.KIND_LIST:
+            # 3 rounded checklist lines + tiny dots
+            val x1 = ox + s * 0.34f
+            val x2 = ox + s * 0.80f
+            val y1 = oy + s * 0.30f
+            val y2 = oy + s * 0.50f
+            val y3 = oy + s * 0.70f
+            canvas.drawLine(x1, y1, x2, y1, p)
+            canvas.drawLine(x1, y2, x2, y2, p)
+            canvas.drawLine(x1, y3, x2, y3, p)
+            p.setStyle(PaintStyle.FILL)
+            val dr = s * 0.055f
+            val dx = ox + s * 0.20f
+            canvas.drawCircle(dx, y1, dr, p)
+            canvas.drawCircle(dx, y2, dr, p)
+            canvas.drawCircle(dx, y3, dr, p)
+        elif k == Md3Icon.KIND_CALENDAR:
+            val l = ox + s * 0.18f
+            val t = oy + s * 0.24f
+            val r = ox + s * 0.82f
+            val b = oy + s * 0.82f
+            val rad = s * 0.10f
+            canvas.drawRoundRect(l, t, r, b, rad, rad, p)
+            canvas.drawLine(l, oy + s * 0.42f, r, oy + s * 0.42f, p)
+            canvas.drawLine(ox + s * 0.34f, oy + s * 0.16f, ox + s * 0.34f, oy + s * 0.28f, p)
+            canvas.drawLine(ox + s * 0.66f, oy + s * 0.16f, ox + s * 0.66f, oy + s * 0.28f, p)
+            p.setStyle(PaintStyle.FILL)
+            val dr = s * 0.055f
+            canvas.drawCircle(ox + s * 0.50f, oy + s * 0.62f, dr, p)
+        elif k == Md3Icon.KIND_CLOCK:
+            val cx = ox + s * 0.50f
+            val cy = oy + s * 0.50f
+            val rad = s * 0.33f
+            canvas.drawCircle(cx, cy, rad, p)
+            canvas.drawLine(cx, cy - rad * 0.55f, cx, cy, p)
+            canvas.drawLine(cx, cy, cx + rad * 0.48f, cy + rad * 0.22f, p)
+        elif k == Md3Icon.KIND_BELL:
+            val path = self.path
+            path.reset()
+            path.moveTo(ox + s * 0.24f, oy + s * 0.68f)
+            path.lineTo(ox + s * 0.76f, oy + s * 0.68f)
+            path.moveTo(ox + s * 0.30f, oy + s * 0.68f)
+            path.lineTo(ox + s * 0.30f, oy + s * 0.46f)
+            path.quadTo(ox + s * 0.30f, oy + s * 0.22f, ox + s * 0.50f, oy + s * 0.22f)
+            path.quadTo(ox + s * 0.70f, oy + s * 0.22f, ox + s * 0.70f, oy + s * 0.46f)
+            path.lineTo(ox + s * 0.70f, oy + s * 0.68f)
+            canvas.drawPath(path, p)
+            canvas.drawLine(ox + s * 0.44f, oy + s * 0.78f, ox + s * 0.56f, oy + s * 0.78f, p)
+        elif k == Md3Icon.KIND_TRASH:
+            canvas.drawLine(ox + s * 0.22f, oy + s * 0.30f, ox + s * 0.78f, oy + s * 0.30f, p)
+            canvas.drawLine(ox + s * 0.40f, oy + s * 0.20f, ox + s * 0.60f, oy + s * 0.20f, p)
+            val path = self.path
+            path.reset()
+            path.moveTo(ox + s * 0.30f, oy + s * 0.30f)
+            path.lineTo(ox + s * 0.34f, oy + s * 0.78f)
+            path.lineTo(ox + s * 0.66f, oy + s * 0.78f)
+            path.lineTo(ox + s * 0.70f, oy + s * 0.30f)
+            canvas.drawPath(path, p)
