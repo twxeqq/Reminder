@@ -1,4 +1,4 @@
-package com.myworks.notes
+package com.myworks.reminder
 
 @permission("android.permission.POST_NOTIFICATIONS")
 @permission("android.permission.SCHEDULE_EXACT_ALARM")
@@ -14,9 +14,9 @@ import java.lang: Long as JLong, String as JString, System
 
 object ReminderConst:
     const CHANNEL_ID: String = "notes_reminders_v2"
-    const ACTION_REMINDER: String = "com.myworks.notes.ACTION_REMINDER"
-    const ACTION_MARK_DONE: String = "com.myworks.notes.ACTION_MARK_DONE"
-    const ACTION_CLEANUP: String = "com.myworks.notes.ACTION_CLEANUP"
+    const ACTION_REMINDER: String = "com.myworks.reminder.ACTION_REMINDER"
+    const ACTION_MARK_DONE: String = "com.myworks.reminder.ACTION_MARK_DONE"
+    const ACTION_CLEANUP: String = "com.myworks.reminder.ACTION_CLEANUP"
     const EXTRA_NOTE_ID: String = "note_id"
     const EXTRA_STAGE: String = "stage"
     const EXTRA_OPEN_DATE: String = "open_date"
@@ -50,7 +50,7 @@ object ReminderScheduler:
 
     static fn buildOpenAppPendingIntent(ctx: Context, reqCode: i32, dateKey: String) -> PendingIntent:
         val openIntent = Intent()
-        openIntent.setClassName(ctx, "com.myworks.notes.MainActivity")
+        openIntent.setClassName(ctx, "com.myworks.reminder.MainActivity")
         openIntent.setFlags((Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP))
         if dateKey != null:
             openIntent.putExtra(ReminderConst.EXTRA_OPEN_DATE, dateKey)
@@ -198,7 +198,7 @@ object ReminderScheduler:
         b.setContentIntent(openPi)
         nm.notify(999001, b.build())
 
-@receiver(action="com.myworks.notes.ACTION_REMINDER", exported=false)
+@receiver(action="com.myworks.reminder.ACTION_REMINDER", exported=false)
 class ReminderReceiver extends BroadcastReceiver:
     override fn onReceive(ctx: Context, intent: Intent) -> void:
         if intent == null:
@@ -221,7 +221,7 @@ class ReminderReceiver extends BroadcastReceiver:
             val nextAt = System.currentTimeMillis() + ReminderConst.REPEAT_INTERVAL_MS
             ReminderScheduler.scheduleAt(ctx, noteId, nextStage, nextAt)
 
-@receiver(action="com.myworks.notes.ACTION_MARK_DONE", exported=false)
+@receiver(action="com.myworks.reminder.ACTION_MARK_DONE", exported=false)
 class MarkDoneReceiver extends BroadcastReceiver:
     override fn onReceive(ctx: Context, intent: Intent) -> void:
         if intent == null:
@@ -234,7 +234,7 @@ class MarkDoneReceiver extends BroadcastReceiver:
         ReminderScheduler.cancel(ctx, noteId)
         ReminderScheduler.scheduleNextCleanup(ctx)
 
-@receiver(action="com.myworks.notes.ACTION_CLEANUP", exported=false)
+@receiver(action="com.myworks.reminder.ACTION_CLEANUP", exported=false)
 class CleanupReceiver extends BroadcastReceiver:
     override fn onReceive(ctx: Context, intent: Intent) -> void:
         ReminderScheduler.runCleanup(ctx)

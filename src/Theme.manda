@@ -1,4 +1,4 @@
-package com.myworks.notes
+package com.myworks.reminder
 
 import android.R as AndroidR
 import android.content.Context
