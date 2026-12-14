@@ -40,12 +40,21 @@ class Md3Theme:
         self.isDark = ((cfg.uiMode & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES)
         val sdk = BuildVersion.SDK_INT
         if sdk >= 34:
-            self.loadApi34(ctx)
+            try:
+                self.loadApi34(ctx)
+            catch e:
+                self.safeLoadApi31(ctx)
         elif sdk >= 31:
-            self.loadApi31(ctx)
+            self.safeLoadApi31(ctx)
         else:
             self.loadFallback()
         self.rippleColor = withAlpha(self.primary, 36)
+
+    fn safeLoadApi31(ctx: Context) -> void:
+        try:
+            self.loadApi31(ctx)
+        catch e:
+            self.loadFallback()
 
     fn loadApi34(ctx: Context) -> void:
         if self.isDark:
@@ -165,7 +174,11 @@ class Md3Theme:
     fn dpf(v: f32) -> f32 = v * self.density
 
     static fn withAlpha(color: i32, alpha: i32) -> i32:
-        val a = alpha < 0 ? 0 : (alpha > 255 ? 255 : alpha)
+        var a = alpha
+        if a < 0:
+            a = 0
+        elif a > 255:
+            a = 255
         return ((color & 0x00FFFFFF) | (a << 24))
 
     fn rounded(bg: i32, radiusDp: f32) -> GradientDrawable:
@@ -240,9 +253,13 @@ class Md3IconView extends View:
     override fn onDraw(canvas: Canvas) -> void:
         val w = self.getWidth() as f32
         val h = self.getHeight() as f32
-        if w <= 0.0f or h <= 0.0f:
+        if w <= 0.0f:
             return
-        val s = w < h ? w : h
+        if h <= 0.0f:
+            return
+        var s = w
+        if h < s:
+            s = h
         val ox = (w - s) * 0.5f
         val oy = (h - s) * 0.5f
         val p = self.paint

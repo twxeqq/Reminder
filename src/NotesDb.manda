@@ -73,33 +73,36 @@ class NotesStore:
         cv.put("time_minutes", JInt.valueOf(timeMinutes))
         cv.put("trigger_at_ms", JLong.valueOf(triggerAtMs))
         cv.put("stage", JInt.valueOf(0))
-        val args: [String] = [f"{id}"]
+        val args: [String] = [JLong.toString(id)]
         db.update("notes", cv, "id = ?", args)
 
     fn setDone(id: i64, done: bool) -> void:
         val db = self.helper.getWritableDatabase()
         val cv = ContentValues()
-        cv.put("done", JInt.valueOf(done ? 1 : 0))
+        var doneVal = 0
+        if done:
+            doneVal = 1
+        cv.put("done", JInt.valueOf(doneVal))
         if done:
             cv.put("stage", JInt.valueOf(0))
-        val args: [String] = [f"{id}"]
+        val args: [String] = [JLong.toString(id)]
         db.update("notes", cv, "id = ?", args)
 
     fn setStage(id: i64, stage: i32) -> void:
         val db = self.helper.getWritableDatabase()
         val cv = ContentValues()
         cv.put("stage", JInt.valueOf(stage))
-        val args: [String] = [f"{id}"]
+        val args: [String] = [JLong.toString(id)]
         db.update("notes", cv, "id = ?", args)
 
     fn deleteNote(id: i64) -> void:
         val db = self.helper.getWritableDatabase()
-        val args: [String] = [f"{id}"]
+        val args: [String] = [JLong.toString(id)]
         db.delete("notes", "id = ?", args)
 
     fn getNoteById(id: i64) -> NoteItem:
         val db = self.helper.getReadableDatabase()
-        val args: [String] = [f"{id}"]
+        val args: [String] = [JLong.toString(id)]
         val c = db.rawQuery("SELECT id, title, date_key, time_minutes, trigger_at_ms, done, stage FROM notes WHERE id = ? LIMIT 1", args)
         defer c.close()
         if c.moveToNext():
@@ -111,6 +114,15 @@ class NotesStore:
         val db = self.helper.getReadableDatabase()
         val args: [String] = [dateKey]
         val c = db.rawQuery("SELECT id, title, date_key, time_minutes, trigger_at_ms, done, stage FROM notes WHERE date_key = ? ORDER BY time_minutes ASC, id ASC", args)
+        defer c.close()
+        while c.moveToNext():
+            out.add(readRow(c))
+        return out
+
+    fn getAllNotes() -> ArrayList:
+        val out = ArrayList()
+        val db = self.helper.getReadableDatabase()
+        val c = db.rawQuery("SELECT id, title, date_key, time_minutes, trigger_at_ms, done, stage FROM notes ORDER BY date_key ASC, time_minutes ASC, id ASC", null)
         defer c.close()
         while c.moveToNext():
             out.add(readRow(c))

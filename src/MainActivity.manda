@@ -3,9 +3,12 @@ package com.myworks.notes
 import android.app.Activity
 import android.content: Intent, pm.PackageManager
 import android.graphics: Paint, Typeface
+import android.net.Uri
 import android.os: Build$VERSION as BuildVersion, Bundle
+import android.provider.Settings
 import android.view: Gravity, View, ViewGroup$LayoutParams as VgLp, Window, WindowInsets$Type as InsetsType, WindowInsetsController
-import android.widget: FrameLayout, FrameLayout$LayoutParams as FrameLp, LinearLayout, LinearLayout$LayoutParams as LinLp, ScrollView, TextView
+import android.widget: FrameLayout, FrameLayout$LayoutParams as FrameLp, LinearLayout, LinearLayout$LayoutParams as LinLp, ScrollView, TextView, Toast
+import java.lang.String as JString
 
 @activity(launcher=true, exported=true)
 class MainActivity extends Activity implements DateSelectCallback, NoteSheetCallback:
@@ -18,9 +21,14 @@ class MainActivity extends Activity implements DateSelectCallback, NoteSheetCall
     headerTitle: TextView = null
     headerSub: TextView = null
     todayChip: TextView = null
+    testBellBtn: FrameLayout = null
     countBadge: TextView = null
 
     permBanner: LinearLayout = null
+    permMsg: TextView = null
+    permBtn: TextView = null
+    permMode: i32 = 0
+
     notesPage: FrameLayout = null
     notesList: LinearLayout = null
     emptyState: LinearLayout = null
@@ -63,8 +71,8 @@ class MainActivity extends Activity implements DateSelectCallback, NoteSheetCall
                 self.activeTab = 0
         self.selectedDate = startKey
 
-        self.setupSystemBars()
         self.buildUi()
+        self.setupSystemBars()
         self.maybeRequestNotificationPermission()
         self.refreshAll()
 
@@ -106,7 +114,9 @@ class MainActivity extends Activity implements DateSelectCallback, NoteSheetCall
             val ctrl = win.getInsetsController()
             if ctrl != null:
                 val mask = (WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS)
-                val valBits = t.isDark ? 0 : mask
+                var valBits = mask
+                if t.isDark:
+                    valBits = 0
                 ctrl.setSystemBarsAppearance(valBits, mask)
 
     fn buildUi() -> void:
@@ -143,7 +153,7 @@ class MainActivity extends Activity implements DateSelectCallback, NoteSheetCall
 
         hdr.addView(hdrTextCol, LinLp(0, VgLp.WRAP_CONTENT, 1.0f))
 
-        # Quick "Сегодня" chip (shown when viewing another date)
+        # Quick "Сегодня" chip (on Calendar tab when another date is picked)
         val tChip = TextView(self)
         tChip.setText("Сегодня")
         tChip.setTextSize(13.0f)
@@ -162,19 +172,31 @@ class MainActivity extends Activity implements DateSelectCallback, NoteSheetCall
         hdr.addView(tChip, tcLp)
         self.todayChip = tChip
 
+        # Test notification bell button
+        val bellBtn = FrameLayout(self)
+        bellBtn.setBackground(t.rippleRounded(t.surfaceContainer, 18.0f))
+        bellBtn.addView(Md3IconView(self, Md3Icon.KIND_BELL, t.onSurfaceVariant, 1.9f), FrameLp(t.dp(20), t.dp(20), Gravity.CENTER))
+        bellBtn.setOnClickListener(|v| => {
+            self.onTestBellClicked()
+        })
+        val bellLp = LinLp(t.dp(38), t.dp(38))
+        bellLp.rightMargin = t.dp(8)
+        hdr.addView(bellBtn, bellLp)
+        self.testBellBtn = bellBtn
+
         val badge = TextView(self)
         badge.setTextSize(13.0f)
         badge.setTypeface(Typeface.DEFAULT_BOLD)
         badge.setTextColor(t.onSecondaryContainer)
         badge.setBackground(t.rounded(t.secondaryContainer, 12.0f))
-        badge.setPadding(theme.dp(11), theme.dp(6), theme.dp(11), theme.dp(6))
+        badge.setPadding(t.dp(11), t.dp(6), t.dp(11), t.dp(6))
         hdr.addView(badge, LinLp(VgLp.WRAP_CONTENT, VgLp.WRAP_CONTENT))
         self.countBadge = badge
 
         self.headerWrap = hdr
         col.addView(hdr, LinLp(VgLp.MATCH_PARENT, VgLp.WRAP_CONTENT))
 
-        # 2. Optional Notification Permission Banner (Android 13+)
+        # 2. Notification / Exact Alarm Permission Banner
         val banner = LinearLayout(self)
         banner.setOrientation(LinearLayout.HORIZONTAL)
         banner.setGravity(Gravity.CENTER_VERTICAL)
@@ -185,6 +207,7 @@ class MainActivity extends Activity implements DateSelectCallback, NoteSheetCall
         bMsg.setTextSize(13.0f)
         bMsg.setTextColor(t.onTertiaryContainer)
         banner.addView(bMsg, LinLp(0, VgLp.WRAP_CONTENT, 1.0f))
+        self.permMsg = bMsg
 
         val bBtn = TextView(self)
         bBtn.setText("Разрешить")
@@ -194,11 +217,12 @@ class MainActivity extends Activity implements DateSelectCallback, NoteSheetCall
         bBtn.setBackground(t.rippleRounded(t.primary, 14.0f))
         bBtn.setPadding(t.dp(12), t.dp(7), t.dp(12), t.dp(7))
         bBtn.setOnClickListener(|v| => {
-            self.requestNotifNow()
+            self.onPermissionBannerClicked()
         })
         val bbLp = LinLp(VgLp.WRAP_CONTENT, VgLp.WRAP_CONTENT)
         bbLp.leftMargin = t.dp(10)
         banner.addView(bBtn, bbLp)
+        self.permBtn = bBtn
 
         val bannerLp = LinLp(VgLp.MATCH_PARENT, VgLp.WRAP_CONTENT)
         bannerLp.leftMargin = t.dp(16)
@@ -211,7 +235,7 @@ class MainActivity extends Activity implements DateSelectCallback, NoteSheetCall
         # 3. Main Content Area (Pages stack)
         val contentArea = FrameLayout(self)
 
-        # Page 0: Notes Timeline
+        # Page 0: All Notes Timeline Grouped by Date
         val nPage = FrameLayout(self)
         val nScroll = ScrollView(self)
         nScroll.setVerticalScrollBarEnabled(false)
@@ -236,7 +260,7 @@ class MainActivity extends Activity implements DateSelectCallback, NoteSheetCall
         emp.addView(empIconBox, eibLp)
 
         val empTitle = TextView(self)
-        empTitle.setText("На этот день дел нет")
+        empTitle.setText("Дел пока нет")
         empTitle.setTextSize(18.0f)
         empTitle.setTypeface(Typeface.DEFAULT_BOLD)
         empTitle.setTextColor(t.onSurface)
@@ -353,7 +377,7 @@ class MainActivity extends Activity implements DateSelectCallback, NoteSheetCall
         fab.setElevation(t.dpf(6.0f))
         fab.addView(Md3IconView(self, Md3Icon.KIND_PLUS, t.onPrimaryContainer, 2.4f), FrameLp(t.dp(26), t.dp(26), Gravity.CENTER))
         fab.setOnClickListener(|v| => {
-            NoteSheet.show(self, self.theme, self.selectedDate, null, self)
+            self.onFabClicked()
         })
         val fabLp = FrameLp(t.dp(58), t.dp(58), (Gravity.BOTTOM | Gravity.END))
         fabLp.rightMargin = t.dp(18)
@@ -365,16 +389,32 @@ class MainActivity extends Activity implements DateSelectCallback, NoteSheetCall
             root.setOnApplyWindowInsetsListener(|v, insets| => {
                 val sb = insets.getInsets(InsetsType.statusBars())
                 val nb = insets.getInsets(InsetsType.navigationBars())
-                self.headerWrap.setPadding(t.dp(20), sb.top + t.dp(14), t.dp(20), t.dp(12))
-                self.navBar.setPadding(t.dp(12), t.dp(10), t.dp(12), nb.bottom + t.dp(10))
+                if self.headerWrap != null:
+                    self.headerWrap.setPadding(t.dp(20), sb.top + t.dp(14), t.dp(20), t.dp(12))
+                if self.navBar != null:
+                    self.navBar.setPadding(t.dp(12), t.dp(10), t.dp(12), nb.bottom + t.dp(10))
                 val flp = fab.getLayoutParams() as FrameLp
                 flp.bottomMargin = nb.bottom + t.dp(84)
                 fab.setLayoutParams(flp)
-                insets
+                return insets
             })
 
         self.setContentView(root)
         self.updatePermissionBanner()
+
+    fn onFabClicked() -> void:
+        var defaultDate = DateUtils.todayKey()
+        if self.activeTab == 1:
+            defaultDate = self.selectedDate
+        NoteSheet.show(self, self.theme, defaultDate, null, self)
+
+    fn onTestBellClicked() -> void:
+        if !ReminderScheduler.areNotificationsEnabled(self):
+            Toast.makeText(self, "Сначала включи уведомления в настройках", Toast.LENGTH_SHORT).show()
+            self.openNotificationSettings()
+            return
+        ReminderScheduler.sendTestNotification(self)
+        Toast.makeText(self, "Тестовое уведомление отправлено", Toast.LENGTH_SHORT).show()
 
     fn maybeRequestNotificationPermission() -> void:
         if BuildVersion.SDK_INT >= 33:
@@ -386,12 +426,51 @@ class MainActivity extends Activity implements DateSelectCallback, NoteSheetCall
             val perms: [String] = ["android.permission.POST_NOTIFICATIONS"]
             self.requestPermissions(perms, 101)
 
+    fn openNotificationSettings() -> void:
+        val i = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+        i.putExtra(Settings.EXTRA_APP_PACKAGE, self.getPackageName())
+        try:
+            self.startActivity(i)
+        catch e:
+            return
+
+    fn openExactAlarmSettings() -> void:
+        if BuildVersion.SDK_INT >= 31:
+            val i = Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM)
+            i.setData(Uri.parse("package:" + self.getPackageName()))
+            try:
+                self.startActivity(i)
+            catch e:
+                return
+
+    fn onPermissionBannerClicked() -> void:
+        if self.permMode == 1:
+            if BuildVersion.SDK_INT >= 33 and self.checkSelfPermission("android.permission.POST_NOTIFICATIONS") != PackageManager.PERMISSION_GRANTED:
+                self.requestNotifNow()
+            else:
+                self.openNotificationSettings()
+        elif self.permMode == 2:
+            self.openExactAlarmSettings()
+
     fn updatePermissionBanner() -> void:
+        var notifGranted = ReminderScheduler.areNotificationsEnabled(self)
         if BuildVersion.SDK_INT >= 33:
-            val granted = self.checkSelfPermission("android.permission.POST_NOTIFICATIONS") == PackageManager.PERMISSION_GRANTED
-            self.permBanner.setVisibility(granted ? View.GONE : View.VISIBLE)
-        else:
-            self.permBanner.setVisibility(View.GONE)
+            if self.checkSelfPermission("android.permission.POST_NOTIFICATIONS") != PackageManager.PERMISSION_GRANTED:
+                notifGranted = false
+        if !notifGranted:
+            self.permMode = 1
+            self.permMsg.setText("Разреши уведомления, чтобы напоминания приходили вовремя")
+            self.permBtn.setText("Разрешить")
+            self.permBanner.setVisibility(View.VISIBLE)
+            return
+        if !ReminderScheduler.hasExactAlarmPermission(self):
+            self.permMode = 2
+            self.permMsg.setText("Включи «Точные будильники», чтобы уведы не задерживались")
+            self.permBtn.setText("Включить")
+            self.permBanner.setVisibility(View.VISIBLE)
+            return
+        self.permMode = 0
+        self.permBanner.setVisibility(View.GONE)
 
     fn switchTab(tab: i32) -> void:
         self.activeTab = tab
@@ -404,8 +483,8 @@ class MainActivity extends Activity implements DateSelectCallback, NoteSheetCall
     override fn onNoteSaved(title: String, dateKey: String, timeMinutes: i32, existing: NoteItem) -> void:
         val triggerMs = DateUtils.computeTriggerMs(dateKey, timeMinutes)
         if existing == null:
-            val newId = self.store.insertNote(title, dateKey, timeMinutes, triggerMs)
-            val created = self.store.getNoteById(newId)
+            val createdId: i64 = self.store.insertNote(title, dateKey, timeMinutes, triggerMs)
+            val created = self.store.getNoteById(createdId)
             ReminderScheduler.scheduleInitial(self, created)
         else:
             ReminderScheduler.cancel(self, existing.id)
@@ -435,23 +514,32 @@ class MainActivity extends Activity implements DateSelectCallback, NoteSheetCall
 
     fn refreshAll() -> void:
         val t = self.theme
-        val items = self.store.getNotesForDate(self.selectedDate)
-        val count = items.size()
+        val allItems = self.store.getAllNotes()
+        val allCount = allItems.size()
+        val dayItems = self.store.getNotesForDate(self.selectedDate)
+        val dayCount = dayItems.size()
 
-        # Header & Tab visibility
         val isToday = self.selectedDate.equals(DateUtils.todayKey())
         if self.activeTab == 0:
-            self.headerTitle.setText(DateUtils.dateTitle(self.selectedDate))
-            self.headerSub.setText(DateUtils.dateSubtitle(self.selectedDate))
-            self.todayChip.setVisibility(isToday ? View.GONE : View.VISIBLE)
-            self.countBadge.setText(f"{count}")
-            self.countBadge.setVisibility(count > 0 ? View.VISIBLE : View.GONE)
+            self.headerTitle.setText("Напоминания")
+            self.headerSub.setText(DateUtils.dateSubtitle(DateUtils.todayKey()))
+            self.todayChip.setVisibility(View.GONE)
+            self.testBellBtn.setVisibility(View.VISIBLE)
+            self.countBadge.setText(JString.valueOf(allCount))
+            var badgeVis = View.GONE
+            if allCount > 0:
+                badgeVis = View.VISIBLE
+            self.countBadge.setVisibility(badgeVis)
             self.notesPage.setVisibility(View.VISIBLE)
             self.calendarPage.setVisibility(View.GONE)
         else:
             self.headerTitle.setText("Календарь")
             self.headerSub.setText("Выбери дату")
-            self.todayChip.setVisibility(isToday ? View.GONE : View.VISIBLE)
+            var chipVis = View.VISIBLE
+            if isToday:
+                chipVis = View.GONE
+            self.todayChip.setVisibility(chipVis)
+            self.testBellBtn.setVisibility(View.GONE)
             self.countBadge.setVisibility(View.GONE)
             self.notesPage.setVisibility(View.GONE)
             self.calendarPage.setVisibility(View.VISIBLE)
@@ -476,26 +564,31 @@ class MainActivity extends Activity implements DateSelectCallback, NoteSheetCall
             self.tab0Text.setTextColor(t.onSurfaceVariant)
             self.tab0Text.setTypeface(null)
 
-        # Render Notes Timeline
+        # Render Unified Date-Grouped Timeline on Tab 0
         self.notesList.removeAllViews()
-        if count == 0:
+        if allCount == 0:
             self.emptyState.setVisibility(View.VISIBLE)
         else:
             self.emptyState.setVisibility(View.GONE)
+            var lastDateKey = ""
             var i = 0
-            while i < count:
-                val note = items.get(i) as NoteItem
+            while i < allCount:
+                val note = allItems.get(i) as NoteItem
+                if !note.dateKey.equals(lastDateKey):
+                    lastDateKey = note.dateKey
+                    val secHdr = self.buildDateSectionHeader(note.dateKey, i == 0)
+                    self.notesList.addView(secHdr, LinLp(VgLp.MATCH_PARENT, VgLp.WRAP_CONTENT))
                 val card = self.buildNoteCard(note)
                 val cLp = LinLp(VgLp.MATCH_PARENT, VgLp.WRAP_CONTENT)
                 cLp.bottomMargin = t.dp(10)
                 self.notesList.addView(card, cLp)
                 i += 1
 
-        # Render Calendar Preview List
+        # Render Calendar Preview List on Tab 1
         self.calendarPanel.refresh()
-        self.calDayHeader.setText(f"{DateUtils.dateTitle(self.selectedDate)} · {count} дел")
+        self.calDayHeader.setText(f"{DateUtils.dateTitle(self.selectedDate)} · {dayCount} дел")
         self.calDayList.removeAllViews()
-        if count == 0:
+        if dayCount == 0:
             val noTv = TextView(self)
             noTv.setText("На выбранную дату дел нет — нажми +, чтобы добавить")
             noTv.setTextSize(14.0f)
@@ -504,20 +597,49 @@ class MainActivity extends Activity implements DateSelectCallback, NoteSheetCall
             self.calDayList.addView(noTv, LinLp(VgLp.MATCH_PARENT, VgLp.WRAP_CONTENT))
         else:
             var j = 0
-            while j < count:
-                val note = items.get(j) as NoteItem
+            while j < dayCount:
+                val note = dayItems.get(j) as NoteItem
                 val card = self.buildNoteCard(note)
                 val cLp = LinLp(VgLp.MATCH_PARENT, VgLp.WRAP_CONTENT)
                 cLp.bottomMargin = t.dp(10)
                 self.calDayList.addView(card, cLp)
                 j += 1
 
+    fn buildDateSectionHeader(dateKey: String, isFirst: bool) -> View:
+        val t = self.theme
+        val row = LinearLayout(self)
+        row.setOrientation(LinearLayout.HORIZONTAL)
+        row.setGravity(Gravity.CENTER_VERTICAL)
+        var topDp = 14
+        if isFirst:
+            topDp = 4
+        row.setPadding(t.dp(4), t.dp(topDp), t.dp(4), t.dp(8))
+
+        val leftTv = TextView(self)
+        leftTv.setText(DateUtils.dateTitle(dateKey))
+        leftTv.setTextSize(17.0f)
+        leftTv.setTypeface(Typeface.DEFAULT_BOLD)
+        var titleCol = t.onSurface
+        if dateKey.equals(DateUtils.todayKey()):
+            titleCol = t.primary
+        leftTv.setTextColor(titleCol)
+        row.addView(leftTv, LinLp(0, VgLp.WRAP_CONTENT, 1.0f))
+
+        val rightTv = TextView(self)
+        rightTv.setText(DateUtils.dateShortChip(dateKey))
+        rightTv.setTextSize(12.0f)
+        rightTv.setTextColor(t.onSurfaceVariant)
+        row.addView(rightTv, LinLp(VgLp.WRAP_CONTENT, VgLp.WRAP_CONTENT))
+        return row
+
     fn buildNoteCard(note: NoteItem) -> View:
         val t = self.theme
         val card = LinearLayout(self)
         card.setOrientation(LinearLayout.HORIZONTAL)
         card.setGravity(Gravity.CENTER_VERTICAL)
-        val bgCol = note.done ? t.surfaceLow : t.surfaceContainer
+        var bgCol = t.surfaceContainer
+        if note.done:
+            bgCol = t.surfaceLow
         card.setBackground(t.rippleRounded(bgCol, 20.0f))
         card.setPadding(t.dp(14), t.dp(14), t.dp(12), t.dp(14))
 
@@ -561,7 +683,7 @@ class MainActivity extends Activity implements DateSelectCallback, NoteSheetCall
             textCol.addView(stTv, stLp)
         elif note.stage > 0 and note.stage <= ReminderConst.MAX_REPEATS:
             val stTv = TextView(self)
-            stTv.setText(f"Повтор {note.stage}/{ReminderConst.MAX_REPEATS} · через 10 мин")
+            stTv.setText("Повтор " + JString.valueOf(note.stage) + "/" + JString.valueOf(ReminderConst.MAX_REPEATS) + " · через 10 мин")
             stTv.setTextSize(12.0f)
             stTv.setTypeface(Typeface.DEFAULT_BOLD)
             stTv.setTextColor(t.primary)

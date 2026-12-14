@@ -1,13 +1,13 @@
 package com.myworks.notes
 
-import java.lang.Integer
+import java.lang: Integer, String as JString
 import java.util.Calendar
 
 object DateUtils:
     static fn pad2(n: i32) -> String:
         if n < 10:
             return f"0{n}"
-        return f"{n}"
+        return JString.valueOf(n)
 
     static fn dateKey(year: i32, month1: i32, day: i32) -> String = f"{year}-{pad2(month1)}-{pad2(day)}"
 
@@ -25,22 +25,32 @@ object DateUtils:
         return dateKey(cal.get(Calendar.YEAR), cal.get(Calendar.MONTH) + 1, cal.get(Calendar.DAY_OF_MONTH))
 
     static fn parseYear(key: String) -> i32:
-        if key == null or key.length() < 10:
+        if key == null:
+            return 2026
+        if key.length() < 10:
             return 2026
         return Integer.parseInt(key.substring(0, 4))
 
     static fn parseMonth1(key: String) -> i32:
-        if key == null or key.length() < 10:
+        if key == null:
+            return 1
+        if key.length() < 10:
             return 1
         return Integer.parseInt(key.substring(5, 7))
 
     static fn parseDay(key: String) -> i32:
-        if key == null or key.length() < 10:
+        if key == null:
+            return 1
+        if key.length() < 10:
             return 1
         return Integer.parseInt(key.substring(8, 10))
 
     static fn formatTime(minutes: i32) -> String:
-        val clamped = minutes < 0 ? 0 : (minutes > 1439 ? 1439 : minutes)
+        var clamped = minutes
+        if clamped < 0:
+            clamped = 0
+        elif clamped > 1439:
+            clamped = 1439
         val h = clamped / 60
         val m = clamped % 60
         return f"{pad2(h)}:{pad2(m)}"

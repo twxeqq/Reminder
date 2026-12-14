@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.Typeface
 import android.view: Gravity, View, ViewGroup$LayoutParams as VgLp
 import android.widget: FrameLayout, FrameLayout$LayoutParams as FrameLp, LinearLayout, LinearLayout$LayoutParams as LinLp, TextView
+import java.lang.String as JString
 
 interface DateSelectCallback:
     fn onDateSelected(dateKey: String) -> void
@@ -84,7 +85,10 @@ class CalendarPanel:
             tv.setText(names[wi])
             tv.setTextSize(12.0f)
             tv.setTypeface(Typeface.DEFAULT_BOLD)
-            tv.setTextColor(wi >= 5 ? t.primary : t.onSurfaceVariant)
+            var wdCol = t.onSurfaceVariant
+            if wi >= 5:
+                wdCol = t.primary
+            tv.setTextColor(wdCol)
             tv.setGravity(Gravity.CENTER)
             wdRow.addView(tv, LinLp(0, VgLp.WRAP_CONTENT, 1.0f))
             wi += 1
@@ -173,7 +177,7 @@ class CalendarPanel:
                         pill.setBackground(t.rippleBorderless(19.0f))
 
                     val numTv = TextView(self.ctx)
-                    numTv.setText(f"{dayNum}")
+                    numTv.setText(JString.valueOf(dayNum))
                     numTv.setTextSize(14.0f)
                     if isSel:
                         numTv.setTextColor(t.onPrimary)
@@ -188,7 +192,11 @@ class CalendarPanel:
 
                     if hasAny:
                         val dot = View(self.ctx)
-                        val dotColor = isSel ? t.onPrimary : (hasActive ? t.primary : t.outline)
+                        var dotColor = t.outline
+                        if isSel:
+                            dotColor = t.onPrimary
+                        elif hasActive:
+                            dotColor = t.primary
                         dot.setBackground(t.rounded(dotColor, 3.0f))
                         val dotSize = t.dp(4)
                         val dotLp = FrameLp(dotSize, dotSize, (Gravity.CENTER_HORIZONTAL | Gravity.BOTTOM))

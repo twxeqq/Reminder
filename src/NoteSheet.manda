@@ -25,11 +25,17 @@ class SheetDraft:
         val nowMin = DateUtils.currentMinutesOfDay()
         if idx == 0:
             val total = nowMin + 10
-            self.dateKey = total >= 1440 ? DateUtils.addDaysKey(today, 1) : today
+            var dKey = today
+            if total >= 1440:
+                dKey = DateUtils.addDaysKey(today, 1)
+            self.dateKey = dKey
             self.minutes = total % 1440
         elif idx == 1:
             val total = nowMin + 60
-            self.dateKey = total >= 1440 ? DateUtils.addDaysKey(today, 1) : today
+            var dKey = today
+            if total >= 1440:
+                dKey = DateUtils.addDaysKey(today, 1)
+            self.dateKey = dKey
             self.minutes = total % 1440
         elif idx == 2:
             self.dateKey = today
@@ -56,9 +62,12 @@ class NoteSheet:
         self.existing = existing
         self.cb = cb
         self.dlg = Dialog(ctx)
-        var startDate = existing != null ? existing.dateKey : initialDateKey
-        var startMin = existing != null ? existing.timeMinutes : ((DateUtils.currentMinutesOfDay() + 30) % 1440)
-        if existing == null and DateUtils.currentMinutesOfDay() + 30 >= 1440:
+        var startDate = initialDateKey
+        var startMin = (DateUtils.currentMinutesOfDay() + 30) % 1440
+        if existing != null:
+            startDate = existing.dateKey
+            startMin = existing.timeMinutes
+        elif DateUtils.currentMinutesOfDay() + 30 >= 1440:
             startDate = DateUtils.addDaysKey(startDate, 1)
         self.draft = SheetDraft(startDate, startMin)
 
@@ -121,7 +130,10 @@ class NoteSheet:
         header.setGravity(Gravity.CENTER_VERTICAL)
 
         val titleTv = TextView(self.ctx)
-        titleTv.setText(self.existing != null ? "Редактировать дело" : "Новое напоминание")
+        var titleStr = "Новое напоминание"
+        if self.existing != null:
+            titleStr = "Редактировать дело"
+        titleTv.setText(titleStr)
         titleTv.setTextSize(20.0f)
         titleTv.setTypeface(Typeface.DEFAULT_BOLD)
         titleTv.setTextColor(t.onSurface)
