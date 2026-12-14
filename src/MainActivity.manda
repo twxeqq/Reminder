@@ -4,16 +4,18 @@ import android.app.Activity
 import android.content: Intent, pm.PackageManager
 import android.graphics: Paint, Typeface
 import android.net.Uri
-import android.os: Build$VERSION as BuildVersion, Bundle
+import android.os: Build$VERSION as BuildVersion, Bundle, Handler, Looper
 import android.provider.Settings
 import android.view: Gravity, View, ViewGroup$LayoutParams as VgLp, Window, WindowInsets$Type as InsetsType, WindowInsetsController
+import android.view.animation.PathInterpolator
 import android.widget: FrameLayout, FrameLayout$LayoutParams as FrameLp, LinearLayout, LinearLayout$LayoutParams as LinLp, ScrollView, TextView, Toast
-import java.lang.String as JString
+import java.lang: String as JString, System
 
 @activity(launcher=true, exported=true)
 class MainActivity extends Activity implements DateSelectCallback, NoteSheetCallback:
     theme: Md3Theme = null
     store: NotesStore = null
+    cleanupHandler: Handler = null
     selectedDate: String = ""
     activeTab: i32 = 0
 
@@ -39,6 +41,7 @@ class MainActivity extends Activity implements DateSelectCallback, NoteSheetCall
     calDayList: LinearLayout = null
 
     navBar: LinearLayout = null
+    fabBtn: FrameLayout = null
     tab0Pill: FrameLayout = null
     tab0Icon: Md3IconView = null
     tab0Text: TextView = null
@@ -55,6 +58,7 @@ class MainActivity extends Activity implements DateSelectCallback, NoteSheetCall
 
         self.theme = Md3Theme(self)
         self.store = NotesStore(self)
+        self.cleanupHandler = Handler(Looper.getMainLooper())
         ReminderScheduler.ensureChannel(self)
 
         var startKey = DateUtils.todayKey()
@@ -74,6 +78,7 @@ class MainActivity extends Activity implements DateSelectCallback, NoteSheetCall
         self.buildUi()
         self.setupSystemBars()
         self.maybeRequestNotificationPermission()
+        self.syncTabVisibilityImmediate()
         self.refreshAll()
 
     override fn onSaveInstanceState(outState: Bundle) -> void:
@@ -90,12 +95,23 @@ class MainActivity extends Activity implements DateSelectCallback, NoteSheetCall
                 self.selectedDate = d
                 self.activeTab = 0
                 self.calendarPanel.setSelectedDate(d)
+                self.syncTabVisibilityImmediate()
                 self.refreshAll()
 
     override fn onResume() -> void:
         super.onResume()
         self.updatePermissionBanner()
         self.refreshAll()
+
+    override fn onPause() -> void:
+        super.onPause()
+        if self.cleanupHandler != null:
+            self.cleanupHandler.removeCallbacksAndMessages(null)
+
+    override fn onDestroy() -> void:
+        super.onDestroy()
+        if self.cleanupHandler != null:
+            self.cleanupHandler.removeCallbacksAndMessages(null)
 
     override fn onRequestPermissionsResult(requestCode: i32, permissions: [String], grantResults: [i32]) -> void:
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
@@ -382,6 +398,7 @@ class MainActivity extends Activity implements DateSelectCallback, NoteSheetCall
         val fabLp = FrameLp(t.dp(58), t.dp(58), (Gravity.BOTTOM | Gravity.END))
         fabLp.rightMargin = t.dp(18)
         fabLp.bottomMargin = t.dp(88)
+        self.fabBtn = fab
         root.addView(fab, fabLp)
 
         # Edge-to-edge WindowInsets listener (Android 15/16)
@@ -472,9 +489,68 @@ class MainActivity extends Activity implements DateSelectCallback, NoteSheetCall
         self.permMode = 0
         self.permBanner.setVisibility(View.GONE)
 
+    fn syncTabVisibilityImmediate() -> void:
+        self.notesPage.animate().cancel()
+        self.calendarPage.animate().cancel()
+        self.notesPage.setTranslationX(0.0f)
+        self.calendarPage.setTranslationX(0.0f)
+        self.notesPage.setAlpha(1.0f)
+        self.calendarPage.setAlpha(1.0f)
+        if self.activeTab == 0:
+            self.notesPage.setVisibility(View.VISIBLE)
+            self.calendarPage.setVisibility(View.GONE)
+        else:
+            self.notesPage.setVisibility(View.GONE)
+            self.calendarPage.setVisibility(View.VISIBLE)
+
     fn switchTab(tab: i32) -> void:
+        if tab == self.activeTab:
+            return
+        val prevTab = self.activeTab
         self.activeTab = tab
         self.refreshAll()
+        self.animateTabTransition(prevTab, tab)
+
+    fn animateTabTransition(fromTab: i32, toTab: i32) -> void:
+        val t = self.theme
+        val shift = t.dpf(28.0f)
+        if toTab == 0:
+            self.runTabAnim(self.calendarPage, self.notesPage, shift, 0.0f - shift, fromTab, self.tab0Pill)
+        else:
+            self.runTabAnim(self.notesPage, self.calendarPage, 0.0f - shift, shift, fromTab, self.tab1Pill)
+
+    fn runTabAnim(outView: View, inView: View, outShift: f32, inShift: f32, hidingTab: i32, activePill: View) -> void:
+        val interp = PathInterpolator(0.2f, 0.0f, 0.0f, 1.0f)
+
+        outView.animate().cancel()
+        inView.animate().cancel()
+
+        inView.setVisibility(View.VISIBLE)
+        inView.setAlpha(0.0f)
+        inView.setTranslationX(inShift)
+        inView.animate().alpha(1.0f).translationX(0.0f).setDuration(240 as i64).setInterpolator(interp).start()
+
+        outView.setVisibility(View.VISIBLE)
+        outView.setAlpha(1.0f)
+        outView.setTranslationX(0.0f)
+        outView.animate().alpha(0.0f).translationX(outShift).setDuration(200 as i64).setInterpolator(interp).withEndAction(|| => {
+            if self.activeTab != hidingTab:
+                outView.setVisibility(View.GONE)
+            outView.setAlpha(1.0f)
+            outView.setTranslationX(0.0f)
+        }).start()
+
+        # MD3 active pill & FAB micro-motion
+        activePill.animate().cancel()
+        activePill.setScaleX(0.65f)
+        activePill.setAlpha(0.4f)
+        activePill.animate().scaleX(1.0f).alpha(1.0f).setDuration(220 as i64).setInterpolator(interp).start()
+
+        if self.fabBtn != null:
+            self.fabBtn.animate().cancel()
+            self.fabBtn.setScaleX(0.92f)
+            self.fabBtn.setScaleY(0.92f)
+            self.fabBtn.animate().scaleX(1.0f).scaleY(1.0f).setDuration(220 as i64).setInterpolator(interp).start()
 
     override fn onDateSelected(dateKey: String) -> void:
         self.selectedDate = dateKey
@@ -494,25 +570,48 @@ class MainActivity extends Activity implements DateSelectCallback, NoteSheetCall
                 ReminderScheduler.scheduleInitial(self, updated)
         self.selectedDate = dateKey
         self.calendarPanel.setSelectedDate(dateKey)
+        ReminderScheduler.scheduleNextCleanup(self)
         self.refreshAll()
 
     override fn onNoteDeleted(existing: NoteItem) -> void:
         if existing != null:
             ReminderScheduler.cancel(self, existing.id)
             self.store.deleteNote(existing.id)
+            ReminderScheduler.scheduleNextCleanup(self)
             self.refreshAll()
 
     fn toggleNoteDone(note: NoteItem) -> void:
         val newDone = !note.done
-        self.store.setDone(note.id, newDone)
+        self.store.setDone(note.id, newDone, System.currentTimeMillis())
         if newDone:
             ReminderScheduler.cancel(self, note.id)
         else:
             val fresh = self.store.getNoteById(note.id)
             ReminderScheduler.scheduleInitial(self, fresh)
+        ReminderScheduler.scheduleNextCleanup(self)
         self.refreshAll()
 
+    fn scheduleUiCleanup() -> void:
+        if self.cleanupHandler == null:
+            return
+        self.cleanupHandler.removeCallbacksAndMessages(null)
+        val nextAt: i64 = self.store.nextCleanupAtMs()
+        if nextAt <= (0 as i64):
+            return
+        val rawDelay: i64 = (nextAt - System.currentTimeMillis()) + (500 as i64)
+        var finalDelay: i64 = rawDelay
+        if rawDelay < (1000 as i64):
+            finalDelay = (1000 as i64)
+        if finalDelay <= (3600000 as i64):
+            self.postUiRefresh(finalDelay)
+
+    fn postUiRefresh(delayMs: i64) -> void:
+        self.cleanupHandler.postDelayed(|| => {
+            self.refreshAll()
+        }, delayMs)
+
     fn refreshAll() -> void:
+        ReminderScheduler.runCleanup(self)
         val t = self.theme
         val allItems = self.store.getAllNotes()
         val allCount = allItems.size()
@@ -530,8 +629,6 @@ class MainActivity extends Activity implements DateSelectCallback, NoteSheetCall
             if allCount > 0:
                 badgeVis = View.VISIBLE
             self.countBadge.setVisibility(badgeVis)
-            self.notesPage.setVisibility(View.VISIBLE)
-            self.calendarPage.setVisibility(View.GONE)
         else:
             self.headerTitle.setText("Календарь")
             self.headerSub.setText("Выбери дату")
@@ -541,8 +638,6 @@ class MainActivity extends Activity implements DateSelectCallback, NoteSheetCall
             self.todayChip.setVisibility(chipVis)
             self.testBellBtn.setVisibility(View.GONE)
             self.countBadge.setVisibility(View.GONE)
-            self.notesPage.setVisibility(View.GONE)
-            self.calendarPage.setVisibility(View.VISIBLE)
 
         # Nav bar active state
         if self.activeTab == 0:
@@ -605,6 +700,8 @@ class MainActivity extends Activity implements DateSelectCallback, NoteSheetCall
                 self.calDayList.addView(card, cLp)
                 j += 1
 
+        self.scheduleUiCleanup()
+
     fn buildDateSectionHeader(dateKey: String, isFirst: bool) -> View:
         val t = self.theme
         val row = LinearLayout(self)
@@ -631,6 +728,15 @@ class MainActivity extends Activity implements DateSelectCallback, NoteSheetCall
         rightTv.setTextColor(t.onSurfaceVariant)
         row.addView(rightTv, LinLp(VgLp.WRAP_CONTENT, VgLp.WRAP_CONTENT))
         return row
+
+    fn formatDoneStatus(doneAtMs: i64) -> String:
+        if doneAtMs <= (0 as i64):
+            return "Выполнено"
+        val remMs: i64 = (doneAtMs + NotesStore.DONE_EXPIRE_MS) - System.currentTimeMillis()
+        val remMin = ((remMs + (59999 as i64)) / (60000 as i64)) as i32
+        if remMin <= 1:
+            return "Выполнено · удалится < 1 мин"
+        return f"Выполнено · удалится через {remMin} мин"
 
     fn buildNoteCard(note: NoteItem) -> View:
         val t = self.theme
@@ -675,7 +781,7 @@ class MainActivity extends Activity implements DateSelectCallback, NoteSheetCall
 
         if note.done:
             val stTv = TextView(self)
-            stTv.setText("Выполнено")
+            stTv.setText(self.formatDoneStatus(note.doneAtMs))
             stTv.setTextSize(12.0f)
             stTv.setTextColor(t.outline)
             val stLp = LinLp(VgLp.WRAP_CONTENT, VgLp.WRAP_CONTENT)

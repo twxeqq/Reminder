@@ -14,8 +14,9 @@ class NoteItem:
     triggerAtMs: i64 = 0
     done: bool = false
     stage: i32 = 0
+    doneAtMs: i64 = 0
 
-    init(id: i64, title: String, dateKey: String, timeMinutes: i32, triggerAtMs: i64, done: bool, stage: i32):
+    init(id: i64, title: String, dateKey: String, timeMinutes: i32, triggerAtMs: i64, done: bool, stage: i32, doneAtMs: i64):
         self.id = id
         self.title = title
         self.dateKey = dateKey
@@ -23,22 +24,29 @@ class NoteItem:
         self.triggerAtMs = triggerAtMs
         self.done = done
         self.stage = stage
+        self.doneAtMs = doneAtMs
 
 class NotesDbHelper extends SQLiteOpenHelper:
     static const DB_NAME: String = "daily_notes.db"
-    static const DB_VERSION: i32 = 1
+    static const DB_VERSION: i32 = 2
 
     init(ctx: Context):
         super(ctx, DB_NAME, null, DB_VERSION)
 
     override fn onCreate(db: SQLiteDatabase) -> void:
-        db.execSQL("CREATE TABLE IF NOT EXISTS notes (id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL, date_key TEXT NOT NULL, time_minutes INTEGER NOT NULL, trigger_at_ms INTEGER NOT NULL, done INTEGER NOT NULL DEFAULT 0, stage INTEGER NOT NULL DEFAULT 0)")
+        db.execSQL("CREATE TABLE IF NOT EXISTS notes (id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL, date_key TEXT NOT NULL, time_minutes INTEGER NOT NULL, trigger_at_ms INTEGER NOT NULL, done INTEGER NOT NULL DEFAULT 0, stage INTEGER NOT NULL DEFAULT 0, done_at_ms INTEGER NOT NULL DEFAULT 0)")
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_notes_date ON notes(date_key, time_minutes)")
 
     override fn onUpgrade(db: SQLiteDatabase, oldVersion: i32, newVersion: i32) -> void:
-        return
+        if oldVersion < 2:
+            try:
+                db.execSQL("ALTER TABLE notes ADD COLUMN done_at_ms INTEGER NOT NULL DEFAULT 0")
+            catch e:
+                return
 
 class NotesStore:
+    static const DONE_EXPIRE_MS: i64 = 300000
+    static const DEADLINE_EXPIRE_MS: i64 = 86400000
     helper: NotesDbHelper
 
     init(ctx: Context):
@@ -52,7 +60,8 @@ class NotesStore:
         val trig = c.getLong(4)
         val done = c.getInt(5) != 0
         val stage = c.getInt(6)
-        return NoteItem(id, title, dateKey, mins, trig, done, stage)
+        val doneAt = c.getLong(7)
+        return NoteItem(id, title, dateKey, mins, trig, done, stage, doneAt)
 
     fn insertNote(title: String, dateKey: String, timeMinutes: i32, triggerAtMs: i64) -> i64:
         val db = self.helper.getWritableDatabase()
@@ -63,6 +72,7 @@ class NotesStore:
         cv.put("trigger_at_ms", JLong.valueOf(triggerAtMs))
         cv.put("done", JInt.valueOf(0))
         cv.put("stage", JInt.valueOf(0))
+        cv.put("done_at_ms", JLong.valueOf(0 as i64))
         return db.insert("notes", null, cv)
 
     fn updateNote(id: i64, title: String, dateKey: String, timeMinutes: i32, triggerAtMs: i64) -> void:
@@ -76,13 +86,16 @@ class NotesStore:
         val args: [String] = [JLong.toString(id)]
         db.update("notes", cv, "id = ?", args)
 
-    fn setDone(id: i64, done: bool) -> void:
+    fn setDone(id: i64, done: bool, nowMs: i64) -> void:
         val db = self.helper.getWritableDatabase()
         val cv = ContentValues()
         var doneVal = 0
+        var doneAtVal: i64 = 0
         if done:
             doneVal = 1
+            doneAtVal = nowMs
         cv.put("done", JInt.valueOf(doneVal))
+        cv.put("done_at_ms", JLong.valueOf(doneAtVal))
         if done:
             cv.put("stage", JInt.valueOf(0))
         val args: [String] = [JLong.toString(id)]
@@ -103,7 +116,7 @@ class NotesStore:
     fn getNoteById(id: i64) -> NoteItem:
         val db = self.helper.getReadableDatabase()
         val args: [String] = [JLong.toString(id)]
-        val c = db.rawQuery("SELECT id, title, date_key, time_minutes, trigger_at_ms, done, stage FROM notes WHERE id = ? LIMIT 1", args)
+        val c = db.rawQuery("SELECT id, title, date_key, time_minutes, trigger_at_ms, done, stage, done_at_ms FROM notes WHERE id = ? LIMIT 1", args)
         defer c.close()
         if c.moveToNext():
             return readRow(c)
@@ -113,7 +126,7 @@ class NotesStore:
         val out = ArrayList()
         val db = self.helper.getReadableDatabase()
         val args: [String] = [dateKey]
-        val c = db.rawQuery("SELECT id, title, date_key, time_minutes, trigger_at_ms, done, stage FROM notes WHERE date_key = ? ORDER BY time_minutes ASC, id ASC", args)
+        val c = db.rawQuery("SELECT id, title, date_key, time_minutes, trigger_at_ms, done, stage, done_at_ms FROM notes WHERE date_key = ? ORDER BY time_minutes ASC, id ASC", args)
         defer c.close()
         while c.moveToNext():
             out.add(readRow(c))
@@ -122,7 +135,7 @@ class NotesStore:
     fn getAllNotes() -> ArrayList:
         val out = ArrayList()
         val db = self.helper.getReadableDatabase()
-        val c = db.rawQuery("SELECT id, title, date_key, time_minutes, trigger_at_ms, done, stage FROM notes ORDER BY date_key ASC, time_minutes ASC, id ASC", null)
+        val c = db.rawQuery("SELECT id, title, date_key, time_minutes, trigger_at_ms, done, stage, done_at_ms FROM notes ORDER BY date_key ASC, time_minutes ASC, id ASC", null)
         defer c.close()
         while c.moveToNext():
             out.add(readRow(c))
@@ -153,8 +166,45 @@ class NotesStore:
     fn getPendingNotes() -> ArrayList:
         val out = ArrayList()
         val db = self.helper.getReadableDatabase()
-        val c = db.rawQuery("SELECT id, title, date_key, time_minutes, trigger_at_ms, done, stage FROM notes WHERE done = 0", null)
+        val c = db.rawQuery("SELECT id, title, date_key, time_minutes, trigger_at_ms, done, stage, done_at_ms FROM notes WHERE done = 0", null)
         defer c.close()
         while c.moveToNext():
             out.add(readRow(c))
         return out
+
+    fn purgeExpired(nowMs: i64) -> ArrayList:
+        val deletedIds = ArrayList()
+        val db = self.helper.getWritableDatabase()
+        val doneCutoff = nowMs - DONE_EXPIRE_MS
+        val deadlineCutoff = nowMs - DEADLINE_EXPIRE_MS
+        val args: [String] = [JLong.toString(doneCutoff), JLong.toString(deadlineCutoff)]
+        val c = db.rawQuery("SELECT id FROM notes WHERE (done != 0 AND done_at_ms > 0 AND done_at_ms <= ?) OR (trigger_at_ms > 0 AND trigger_at_ms <= ?)", args)
+        while c.moveToNext():
+            deletedIds.add(JLong.valueOf(c.getLong(0)))
+        c.close()
+        if deletedIds.size() > 0:
+            db.delete("notes", "(done != 0 AND done_at_ms > 0 AND done_at_ms <= ?) OR (trigger_at_ms > 0 AND trigger_at_ms <= ?)", args)
+        return deletedIds
+
+    static fn minPositive(cur: i64, cand: i64) -> i64:
+        if cur <= 0:
+            return cand
+        if cand < cur:
+            return cand
+        return cur
+
+    fn nextCleanupAtMs() -> i64:
+        val db = self.helper.getReadableDatabase()
+        val c = db.rawQuery("SELECT trigger_at_ms, done, done_at_ms FROM notes", null)
+        defer c.close()
+        var earliest: i64 = 0
+        while c.moveToNext():
+            val trig = c.getLong(0)
+            val isDone = c.getInt(1) != 0
+            val doneAt = c.getLong(2)
+            if trig > 0:
+                earliest = minPositive(earliest, trig + DEADLINE_EXPIRE_MS)
+            if isDone:
+                if doneAt > 0:
+                    earliest = minPositive(earliest, doneAt + DONE_EXPIRE_MS)
+        return earliest

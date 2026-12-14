@@ -10,17 +10,19 @@ import android.R as AndroidR
 import android.app: AlarmManager, AlarmManager$AlarmClockInfo as AlarmClockInfo, Notification, Notification$Builder as NotifBuilder, NotificationChannel, NotificationManager, PendingIntent
 import android.content: BroadcastReceiver, Context, Intent
 import android.os.Build$VERSION as BuildVersion
-import java.lang: String as JString, System
+import java.lang: Long as JLong, String as JString, System
 
 object ReminderConst:
     const CHANNEL_ID: String = "notes_reminders_v2"
     const ACTION_REMINDER: String = "com.myworks.notes.ACTION_REMINDER"
     const ACTION_MARK_DONE: String = "com.myworks.notes.ACTION_MARK_DONE"
+    const ACTION_CLEANUP: String = "com.myworks.notes.ACTION_CLEANUP"
     const EXTRA_NOTE_ID: String = "note_id"
     const EXTRA_STAGE: String = "stage"
     const EXTRA_OPEN_DATE: String = "open_date"
     const REPEAT_INTERVAL_MS: i64 = 600000
     const MAX_REPEATS: i32 = 3
+    const CLEANUP_REQ_CODE: i32 = 888001
 
 object ReminderScheduler:
     static fn ensureChannel(ctx: Context) -> void:
@@ -64,6 +66,12 @@ object ReminderScheduler:
         val flags = (PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE)
         return PendingIntent.getBroadcast(ctx, reqCode, intent, flags)
 
+    static fn buildCleanupPendingIntent(ctx: Context) -> PendingIntent:
+        val intent = Intent(ctx, CleanupReceiver.class)
+        intent.setAction(ReminderConst.ACTION_CLEANUP)
+        val flags = (PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE)
+        return PendingIntent.getBroadcast(ctx, ReminderConst.CLEANUP_REQ_CODE, intent, flags)
+
     static fn scheduleAt(ctx: Context, noteId: i64, stage: i32, triggerAtMs: i64) -> void:
         val am = ctx.getSystemService(Context.ALARM_SERVICE) as AlarmManager
         if am == null:
@@ -105,6 +113,36 @@ object ReminderScheduler:
         val nm = ctx.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         if nm != null:
             nm.cancel(noteId as i32)
+
+    static fn scheduleNextCleanup(ctx: Context) -> void:
+        val am = ctx.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+        if am == null:
+            return
+        val store = NotesStore(ctx)
+        val nextAt = store.nextCleanupAtMs()
+        val pi = buildCleanupPendingIntent(ctx)
+        if nextAt <= 0:
+            am.cancel(pi)
+            return
+        val now = System.currentTimeMillis()
+        var target = nextAt
+        if target < now + 1000:
+            target = now + 1000
+        try:
+            am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, target, pi)
+        catch e:
+            return
+
+    static fn runCleanup(ctx: Context) -> void:
+        val store = NotesStore(ctx)
+        val deleted = store.purgeExpired(System.currentTimeMillis())
+        var i = 0
+        while i < deleted.size():
+            val idObj = deleted.get(i) as JLong
+            if idObj != null:
+                cancel(ctx, idObj.longValue())
+            i += 1
+        scheduleNextCleanup(ctx)
 
     static fn resolveSmallIcon(ctx: Context) -> i32:
         val iconRes = ctx.getResources().getIdentifier("ic_stat_note", "drawable", ctx.getPackageName())
@@ -165,6 +203,7 @@ class ReminderReceiver extends BroadcastReceiver:
     override fn onReceive(ctx: Context, intent: Intent) -> void:
         if intent == null:
             return
+        ReminderScheduler.runCleanup(ctx)
         val noteId = intent.getLongExtra(ReminderConst.EXTRA_NOTE_ID, -1)
         if noteId <= 0:
             return
@@ -191,12 +230,19 @@ class MarkDoneReceiver extends BroadcastReceiver:
         if noteId <= 0:
             return
         val store = NotesStore(ctx)
-        store.setDone(noteId, true)
+        store.setDone(noteId, true, System.currentTimeMillis())
         ReminderScheduler.cancel(ctx, noteId)
+        ReminderScheduler.scheduleNextCleanup(ctx)
+
+@receiver(action="com.myworks.notes.ACTION_CLEANUP", exported=false)
+class CleanupReceiver extends BroadcastReceiver:
+    override fn onReceive(ctx: Context, intent: Intent) -> void:
+        ReminderScheduler.runCleanup(ctx)
 
 @receiver(action="android.intent.action.BOOT_COMPLETED", exported=true)
 class BootReceiver extends BroadcastReceiver:
     override fn onReceive(ctx: Context, intent: Intent) -> void:
+        ReminderScheduler.runCleanup(ctx)
         val store = NotesStore(ctx)
         val pending = store.getPendingNotes()
         val now = System.currentTimeMillis()
