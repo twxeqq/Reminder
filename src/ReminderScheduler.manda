@@ -29,8 +29,8 @@ object ReminderScheduler:
         val nm = ctx.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         if nm == null:
             return
-        val ch = NotificationChannel(ReminderConst.CHANNEL_ID, "Напоминания", NotificationManager.IMPORTANCE_HIGH)
-        ch.setDescription("Уведомления о запланированных делах")
+        val ch = NotificationChannel(ReminderConst.CHANNEL_ID, I18n.s(ctx, "Напоминания", "Reminder"), NotificationManager.IMPORTANCE_HIGH)
+        ch.setDescription(I18n.s(ctx, "Уведомления о запланированных делах", "Notifications for scheduled reminders"))
         ch.enableVibration(true)
         nm.createNotificationChannel(ch)
 
@@ -164,10 +164,14 @@ object ReminderScheduler:
         val piFlags = (PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE)
         val donePi = PendingIntent.getBroadcast(ctx, (note.id as i32) + 200000, doneIntent, piFlags)
 
+        val ru = I18n.isRuCtx(ctx)
         val timeText = DateUtils.formatTime(note.timeMinutes)
-        var body = "Запланировано на " + timeText
+        var body = I18n.s(ctx, "Запланировано на " + timeText, "Scheduled for " + timeText)
         if stage > 0:
-            body = "Повтор " + JString.valueOf(stage) + "/" + JString.valueOf(ReminderConst.MAX_REPEATS) + " · " + timeText
+            if ru:
+                body = "Повтор " + JString.valueOf(stage) + "/" + JString.valueOf(ReminderConst.MAX_REPEATS) + " · " + timeText
+            else:
+                body = "Repeat " + JString.valueOf(stage) + "/" + JString.valueOf(ReminderConst.MAX_REPEATS) + " · " + timeText
 
         val b = NotifBuilder(ctx, ReminderConst.CHANNEL_ID)
         b.setSmallIcon(resolveSmallIcon(ctx))
@@ -177,7 +181,7 @@ object ReminderScheduler:
         b.setCategory(Notification.CATEGORY_REMINDER)
         b.setAutoCancel(true)
         b.setContentIntent(openPi)
-        b.addAction(0, "Выполнено", donePi)
+        b.addAction(0, I18n.s(ctx, "Выполнено", "Done"), donePi)
 
         nm.notify(note.id as i32, b.build())
 
@@ -190,8 +194,8 @@ object ReminderScheduler:
         val openPi = buildOpenAppPendingIntent(ctx, 999001, DateUtils.todayKey())
         val b = NotifBuilder(ctx, ReminderConst.CHANNEL_ID)
         b.setSmallIcon(resolveSmallIcon(ctx))
-        b.setContentTitle("Уведомления работают")
-        b.setContentText("Напоминания будут приходить вовремя")
+        b.setContentTitle(I18n.s(ctx, "Уведомления работают", "Notifications are working"))
+        b.setContentText(I18n.s(ctx, "Напоминания будут приходить вовремя", "Reminders will arrive on time"))
         b.setColor(theme.primary)
         b.setCategory(Notification.CATEGORY_REMINDER)
         b.setAutoCancel(true)

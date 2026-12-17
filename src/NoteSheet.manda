@@ -1,6 +1,7 @@
 package com.myworks.reminder
 
-import android.app: DatePickerDialog, Dialog, TimePickerDialog
+import android.R as AndroidR
+import android.app.Dialog
 import android.content.Context
 import android.graphics.Typeface
 import android.graphics.drawable.ColorDrawable
@@ -44,7 +45,7 @@ class SheetDraft:
             self.dateKey = DateUtils.addDaysKey(today, 1)
             self.minutes = 9 * 60
 
-class NoteSheet:
+class NoteSheet implements Md3DatePickerCallback, Md3TimePickerCallback:
     ctx: Context
     theme: Md3Theme
     dlg: Dialog
@@ -53,6 +54,8 @@ class NoteSheet:
     cb: NoteSheetCallback
     inputWrap: FrameLayout = null
     edit: EditText = null
+    dateBtn: LinearLayout = null
+    timeBtn: LinearLayout = null
     dateTv: TextView = null
     timeTv: TextView = null
 
@@ -101,7 +104,11 @@ class NoteSheet:
             win.setBackgroundDrawable(ColorDrawable(0))
             win.setGravity(Gravity.BOTTOM)
             win.setLayout(VgLp.MATCH_PARENT, VgLp.WRAP_CONTENT)
+            win.setWindowAnimations(AndroidR.style.Animation_InputMethod)
             win.setSoftInputMode((WmLp.SOFT_INPUT_ADJUST_RESIZE | WmLp.SOFT_INPUT_STATE_VISIBLE))
+        self.dlg.setOnCancelListener(|d| => {
+            Md3Anim.hideKeyboard(self.ctx, self.edit)
+        })
         self.dlg.show()
         self.edit.requestFocus()
 
@@ -130,9 +137,9 @@ class NoteSheet:
         header.setGravity(Gravity.CENTER_VERTICAL)
 
         val titleTv = TextView(self.ctx)
-        var titleStr = "Новое напоминание"
+        var titleStr = I18n.s(self.ctx, "Новое напоминание", "New reminder")
         if self.existing != null:
-            titleStr = "Редактировать дело"
+            titleStr = I18n.s(self.ctx, "Редактировать дело", "Edit reminder")
         titleTv.setText(titleStr)
         titleTv.setTextSize(20.0f)
         titleTv.setTypeface(Typeface.DEFAULT_BOLD)
@@ -144,9 +151,7 @@ class NoteSheet:
             delBtn.setBackground(t.rippleRounded(t.errorContainer, 20.0f))
             delBtn.addView(Md3IconView(self.ctx, Md3Icon.KIND_TRASH, t.onErrorContainer, 2.0f), FrameLp(t.dp(20), t.dp(20), Gravity.CENTER))
             delBtn.setOnClickListener(|v| => {
-                self.dlg.dismiss()
-                if self.cb != null:
-                    self.cb.onNoteDeleted(self.existing)
+                self.onDeleteClicked()
             })
             header.addView(delBtn, LinLp(t.dp(40), t.dp(40)))
         return header
@@ -161,7 +166,7 @@ class NoteSheet:
 
         val ed = EditText(self.ctx)
         ed.setBackground(null)
-        ed.setHint("Что нужно сделать?")
+        ed.setHint(I18n.s(self.ctx, "Что нужно сделать?", "What needs to be done?"))
         ed.setHintTextColor(t.onSurfaceVariant)
         ed.setTextColor(t.onSurface)
         ed.setTextSize(16.0f)
@@ -181,10 +186,11 @@ class NoteSheet:
         val dtRow = LinearLayout(self.ctx)
         dtRow.setOrientation(LinearLayout.HORIZONTAL)
 
-        val dateBtn = self.makeChipButton(Md3Icon.KIND_CALENDAR, DateUtils.dateShortChip(self.draft.dateKey), true)
+        val dateBtn = self.makeChipButton(Md3Icon.KIND_CALENDAR, DateUtils.dateShortChipLoc(self.draft.dateKey, I18n.isRuCtx(self.ctx)), true)
         dateBtn.setOnClickListener(|v| => {
             self.openDatePicker()
         })
+        self.dateBtn = dateBtn
         val dLp = LinLp(0, VgLp.WRAP_CONTENT, 1.0f)
         dLp.rightMargin = t.dp(8)
         dtRow.addView(dateBtn, dLp)
@@ -193,6 +199,7 @@ class NoteSheet:
         timeBtn.setOnClickListener(|v| => {
             self.openTimePicker()
         })
+        self.timeBtn = timeBtn
         val tLp = LinLp(0, VgLp.WRAP_CONTENT, 1.0f)
         tLp.leftMargin = t.dp(4)
         dtRow.addView(timeBtn, tLp)
@@ -226,12 +233,17 @@ class NoteSheet:
         scroll.setHorizontalScrollBarEnabled(false)
         val row = LinearLayout(self.ctx)
         row.setOrientation(LinearLayout.HORIZONTAL)
-        val labels: [String] = ["+10 мин", "+1 час", "19:00", "Завтра 09:00"]
+        val ruLabels: [String] = ["+10 мин", "+1 час", "19:00", "Завтра 09:00"]
+        val enLabels: [String] = ["+10 min", "+1 hr", "19:00", "Tomorrow 09:00"]
+        val ru = I18n.isRuCtx(self.ctx)
         var i = 0
         while i < 4:
             val idx = i
             val chip = TextView(self.ctx)
-            chip.setText(labels[idx])
+            if ru:
+                chip.setText(ruLabels[idx])
+            else:
+                chip.setText(enLabels[idx])
             chip.setTextSize(13.0f)
             chip.setTextColor(t.onSurfaceVariant)
             chip.setBackground(t.rippleOutlined(0x00000000, 10.0f, t.dp(1), t.outlineVariant))
@@ -239,6 +251,8 @@ class NoteSheet:
             chip.setOnClickListener(|v| => {
                 self.draft.applyPreset(idx)
                 self.syncDateTimeLabels()
+                self.pulseChip(self.dateBtn)
+                self.pulseChip(self.timeBtn)
             })
             val cLp = LinLp(VgLp.WRAP_CONTENT, VgLp.WRAP_CONTENT)
             cLp.rightMargin = t.dp(8)
@@ -254,13 +268,14 @@ class NoteSheet:
         row.setGravity(Gravity.END)
 
         val cancelBtn = TextView(self.ctx)
-        cancelBtn.setText("Отмена")
+        cancelBtn.setText(I18n.s(self.ctx, "Отмена", "Cancel"))
         cancelBtn.setTextSize(14.0f)
         cancelBtn.setTypeface(Typeface.DEFAULT_BOLD)
         cancelBtn.setTextColor(t.primary)
         cancelBtn.setBackground(t.rippleRounded(0x00000000, 20.0f))
         cancelBtn.setPadding(t.dp(18), t.dp(12), t.dp(18), t.dp(12))
         cancelBtn.setOnClickListener(|v| => {
+            Md3Anim.hideKeyboard(self.ctx, self.edit)
             self.dlg.dismiss()
         })
         val canLp = LinLp(VgLp.WRAP_CONTENT, VgLp.WRAP_CONTENT)
@@ -268,7 +283,7 @@ class NoteSheet:
         row.addView(cancelBtn, canLp)
 
         val saveBtn = TextView(self.ctx)
-        saveBtn.setText("Сохранить")
+        saveBtn.setText(I18n.s(self.ctx, "Сохранить", "Save"))
         saveBtn.setTextSize(14.0f)
         saveBtn.setTypeface(Typeface.DEFAULT_BOLD)
         saveBtn.setTextColor(t.onPrimary)
@@ -285,31 +300,49 @@ class NoteSheet:
         if rawText.isEmpty():
             val t = self.theme
             self.inputWrap.setBackground(t.roundedStroke(t.surfaceLow, 16.0f, t.dp(2), t.errorColor))
-            self.edit.setHint("Сначала введи текст дела")
+            self.edit.setHint(I18n.s(self.ctx, "Сначала введи текст дела", "Enter reminder text first"))
             return
+        Md3Anim.hideKeyboard(self.ctx, self.edit)
         self.dlg.dismiss()
+        self.notifySaved(rawText)
+
+    fn notifySaved(rawText: String) -> void:
         if self.cb != null:
             self.cb.onNoteSaved(rawText, self.draft.dateKey, self.draft.minutes, self.existing)
 
+    fn onDeleteClicked() -> void:
+        Md3Anim.hideKeyboard(self.ctx, self.edit)
+        self.dlg.dismiss()
+        self.notifyDeleted()
+
+    fn notifyDeleted() -> void:
+        if self.cb != null:
+            self.cb.onNoteDeleted(self.existing)
+
+    fn pulseChip(chip: View) -> void:
+        if chip == null:
+            return
+        chip.animate().cancel()
+        chip.setScaleX(0.95f)
+        chip.setScaleY(0.95f)
+        chip.animate().scaleX(1.0f).scaleY(1.0f).setDuration(180 as i64).setInterpolator(Md3Anim.emphasizedDecelerate()).start()
+
     fn syncDateTimeLabels() -> void:
-        self.dateTv.setText(DateUtils.dateShortChip(self.draft.dateKey))
+        self.dateTv.setText(DateUtils.dateShortChipLoc(self.draft.dateKey, I18n.isRuCtx(self.ctx)))
         self.timeTv.setText(DateUtils.formatTime(self.draft.minutes))
 
+    override fn onDatePicked(dateKey: String) -> void:
+        self.draft.dateKey = dateKey
+        self.syncDateTimeLabels()
+
     fn openDatePicker() -> void:
-        val y = DateUtils.parseYear(self.draft.dateKey)
-        val m0 = DateUtils.parseMonth1(self.draft.dateKey) - 1
-        val d = DateUtils.parseDay(self.draft.dateKey)
-        val dp = DatePickerDialog(self.ctx, |p, py, pm0, pd| => {
-            self.draft.dateKey = DateUtils.dateKey(py, pm0 + 1, pd)
-            self.syncDateTimeLabels()
-        }, y, m0, d)
-        dp.show()
+        Md3DatePicker.show(self.ctx, self.theme, self.draft.dateKey, self)
+
+    override fn onTimePicked(hour: i32, minute: i32) -> void:
+        self.draft.minutes = hour * 60 + minute
+        self.syncDateTimeLabels()
 
     fn openTimePicker() -> void:
         val hh = self.draft.minutes / 60
         val mm = self.draft.minutes % 60
-        val tp = TimePickerDialog(self.ctx, |p, ph, pm| => {
-            self.draft.minutes = ph * 60 + pm
-            self.syncDateTimeLabels()
-        }, hh, mm, true)
-        tp.show()
+        Md3TimePicker.show(self.ctx, self.theme, hh, mm, self)

@@ -1,0 +1,439 @@
+package com.myworks.reminder
+
+import android.animation.ValueAnimator
+import android.app.Dialog
+import android.content.Context
+import android.graphics.drawable.ColorDrawable
+import android.os.Build$VERSION as BuildVersion
+import android.view: Gravity, KeyEvent, MotionEvent, View, ViewGroup$LayoutParams as VgLp, ViewTreeObserver$OnPreDrawListener as OnPreDrawListener, Window, WindowInsets, WindowInsets$Type as InsetsType, WindowManager$LayoutParams as WmLp
+import android.view.animation.PathInterpolator
+import android.view.inputmethod.InputMethodManager
+import android.widget: FrameLayout, FrameLayout$LayoutParams as FrameLp, ScrollView
+import java.lang.Runnable
+
+object Md3Anim:
+    const DUR_SHEET_IN: i64 = 250 as i64
+    const DUR_SHEET_OUT: i64 = 210 as i64
+    const DUR_DIALOG_IN: i64 = 230 as i64
+    const DUR_DIALOG_OUT: i64 = 175 as i64
+    const DUR_SCRIM_IN: i64 = 200 as i64
+    const DUR_SCRIM_OUT: i64 = 180 as i64
+
+    static fn emphasizedDecelerate() -> PathInterpolator = PathInterpolator(0.05f, 0.7f, 0.1f, 1.0f)
+
+    static fn emphasizedAccelerate() -> PathInterpolator = PathInterpolator(0.3f, 0.0f, 0.8f, 0.15f)
+
+    static fn emphasized() -> PathInterpolator = PathInterpolator(0.2f, 0.0f, 0.0f, 1.0f)
+
+    static fn clamp01(v: f32) -> f32:
+        if v < 0.0f:
+            return 0.0f
+        if v > 1.0f:
+            return 1.0f
+        return v
+
+    static fn lerp(a: f32, b: f32, t: f32) -> f32 = a + (b - a) * t
+
+    static fn lerpColor(fromCol: i32, toCol: i32, t: f32) -> i32:
+        val k = clamp01(t)
+        val a1 = (fromCol >> 24) & 0xFF
+        val r1 = (fromCol >> 16) & 0xFF
+        val g1 = (fromCol >> 8) & 0xFF
+        val b1 = fromCol & 0xFF
+        val a2 = (toCol >> 24) & 0xFF
+        val r2 = (toCol >> 16) & 0xFF
+        val g2 = (toCol >> 8) & 0xFF
+        val b2 = toCol & 0xFF
+        val a = a1 + ((((a2 - a1) as f32) * k + 0.5f) as i32)
+        val r = r1 + ((((r2 - r1) as f32) * k + 0.5f) as i32)
+        val g = g1 + ((((g2 - g1) as f32) * k + 0.5f) as i32)
+        val b = b1 + ((((b2 - b1) as f32) * k + 0.5f) as i32)
+        return ((a << 24) | (r << 16) | (g << 8) | b)
+
+    static fn normalizeDeg(deg: f32) -> f32:
+        var d = deg % 360.0f
+        if d < 0.0f:
+            d = d + 360.0f
+        return d
+
+    static fn shortestAngleDelta(fromDeg: f32, toDeg: f32) -> f32:
+        val a = normalizeDeg(fromDeg)
+        val b = normalizeDeg(toDeg)
+        var d = b - a
+        if d > 180.0f:
+            d = d - 360.0f
+        elif d < -180.0f:
+            d = d + 360.0f
+        return d
+
+    static fn showKeyboard(ctx: Context, target: View) -> void:
+        if ctx == null or target == null:
+            return
+        target.requestFocus()
+        try:
+            val imm = ctx.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
+            if imm != null:
+                imm.showSoftInput(target, InputMethodManager.SHOW_IMPLICIT)
+        catch e:
+            return
+
+    static fn hideKeyboard(ctx: Context, anchor: View) -> bool:
+        if ctx == null or anchor == null:
+            return false
+        val token = anchor.getWindowToken()
+        if token == null:
+            return false
+        try:
+            val imm = ctx.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
+            if imm != null:
+                return imm.hideSoftInputFromWindow(token, 0)
+        catch e:
+            return false
+        return false
+
+    static fn animateHorizontalSwap(target: View, dirDelta: i32, shiftPx: f32) -> void:
+        if target == null:
+            return
+        var startX = shiftPx
+        if dirDelta < 0:
+            startX = 0.0f - shiftPx
+        target.animate().cancel()
+        target.setAlpha(0.0f)
+        target.setTranslationX(startX)
+        target.animate().alpha(1.0f).translationX(0.0f).setDuration(220 as i64).setInterpolator(emphasizedDecelerate()).start()
+
+class SheetPreDrawOpener implements OnPreDrawListener:
+    sheet: View
+    scrim: View
+    fallbackPx: f32
+
+    init(sheet: View, scrim: View, fallbackPx: f32):
+        self.sheet = sheet
+        self.scrim = scrim
+        self.fallbackPx = fallbackPx
+
+    override fn onPreDraw() -> bool:
+        val vto = self.sheet.getViewTreeObserver()
+        if vto != null and vto.isAlive():
+            vto.removeOnPreDrawListener(self)
+        var h = self.sheet.getHeight() as f32
+        if h <= 0.0f:
+            h = self.fallbackPx
+        self.sheet.setTranslationY(h)
+        self.sheet.setAlpha(1.0f)
+        self.scrim.animate().cancel()
+        self.scrim.animate().alpha(1.0f).setDuration(Md3Anim.DUR_SCRIM_IN).setInterpolator(Md3Anim.emphasizedDecelerate()).start()
+        self.sheet.animate().cancel()
+        self.sheet.animate().translationY(0.0f).setDuration(Md3Anim.DUR_SHEET_IN).setInterpolator(Md3Anim.emphasizedDecelerate()).start()
+        return true
+
+class Md3SheetHost:
+    ctx: Context
+    theme: Md3Theme
+    dlg: Dialog
+    scrim: View
+    sheetSlot: FrameLayout
+    sheet: View
+    baseBottomPadPx: i32
+    insetsApplied: bool = false
+    lastStatusTop: i32 = 0
+    lastNavBottom: i32 = 0
+    lastImeBottom: i32 = 0
+    closing: bool = false
+    dragStartRawY: f32 = 0.0f
+    dragLastDy: f32 = 0.0f
+
+    init(ctx: Context, theme: Md3Theme, dlg: Dialog, sheet: View, baseBottomPadDp: i32, softInputResize: bool):
+        self.ctx = ctx
+        self.theme = theme
+        self.dlg = dlg
+        self.sheet = sheet
+        self.baseBottomPadPx = theme.dp(baseBottomPadDp)
+
+        dlg.requestWindowFeature(Window.FEATURE_NO_TITLE)
+        dlg.setCancelable(false)
+        dlg.setCanceledOnTouchOutside(false)
+
+        val root = FrameLayout(ctx)
+        val scrimView = View(ctx)
+        var scrimCol = 0x58000000
+        if theme.isDark:
+            scrimCol = 0x72000000
+        scrimView.setBackgroundColor(scrimCol)
+        scrimView.setAlpha(0.0f)
+        scrimView.setOnClickListener(|v| => {
+            self.dismiss(null)
+        })
+        root.addView(scrimView, FrameLp(VgLp.MATCH_PARENT, VgLp.MATCH_PARENT))
+        self.scrim = scrimView
+
+        val slot = FrameLayout(ctx)
+        sheet.setClickable(true)
+        slot.addView(sheet, FrameLp(VgLp.MATCH_PARENT, VgLp.WRAP_CONTENT, Gravity.BOTTOM))
+        root.addView(slot, FrameLp(VgLp.MATCH_PARENT, VgLp.MATCH_PARENT))
+        self.sheetSlot = slot
+
+        dlg.setContentView(root)
+        val win = dlg.getWindow()
+        if win != null:
+            win.setBackgroundDrawable(ColorDrawable(0))
+            win.clearFlags(WmLp.FLAG_DIM_BEHIND)
+            win.setWindowAnimations(0)
+            win.setLayout(VgLp.MATCH_PARENT, VgLp.MATCH_PARENT)
+            if BuildVersion.SDK_INT >= 30:
+                win.setDecorFitsSystemWindows(false)
+                win.setStatusBarColor(0x00000000)
+                win.setNavigationBarColor(0x00000000)
+            if softInputResize:
+                win.setSoftInputMode((WmLp.SOFT_INPUT_ADJUST_RESIZE | WmLp.SOFT_INPUT_STATE_VISIBLE))
+            else:
+                win.setSoftInputMode(WmLp.SOFT_INPUT_ADJUST_RESIZE)
+
+        if BuildVersion.SDK_INT >= 30:
+            root.setOnApplyWindowInsetsListener(|v, insets| => {
+                return self.applyInsets(insets)
+            })
+
+        dlg.setOnKeyListener(|d, keyCode, ev| => {
+            return self.handleKey(keyCode, ev)
+        })
+
+    fn applyInsets(insets: WindowInsets) -> WindowInsets:
+        if self.closing:
+            return insets
+        val sb = insets.getInsets(InsetsType.statusBars())
+        val nb = insets.getInsets(InsetsType.navigationBars())
+        val ime = insets.getInsets(InsetsType.ime())
+        var imePad = ime.bottom
+        if imePad < 0:
+            imePad = 0
+        if self.insetsApplied and sb.top == self.lastStatusTop and nb.bottom == self.lastNavBottom and imePad == self.lastImeBottom:
+            return insets
+        self.insetsApplied = true
+        self.lastStatusTop = sb.top
+        self.lastNavBottom = nb.bottom
+        self.lastImeBottom = imePad
+
+        val lPad = self.sheet.getPaddingLeft()
+        val tPad = self.sheet.getPaddingTop()
+        val rPad = self.sheet.getPaddingRight()
+        if imePad > nb.bottom:
+            self.sheetSlot.setPadding(0, sb.top + self.theme.dp(12), 0, imePad)
+            self.sheet.setPadding(lPad, tPad, rPad, self.baseBottomPadPx)
+        else:
+            self.sheetSlot.setPadding(0, sb.top + self.theme.dp(12), 0, 0)
+            self.sheet.setPadding(lPad, tPad, rPad, self.baseBottomPadPx + nb.bottom)
+        return insets
+
+    fn handleKey(keyCode: i32, ev: KeyEvent) -> bool:
+        if keyCode == KeyEvent.KEYCODE_BACK:
+            if ev != null and ev.getAction() == KeyEvent.ACTION_UP:
+                self.dismiss(null)
+            return true
+        return false
+
+    fn attachDragHandle(handleWrap: View) -> void:
+        if handleWrap == null:
+            return
+        handleWrap.setOnTouchListener(|v, ev| => {
+            return self.handleDragTouch(ev)
+        })
+
+    fn handleDragTouch(ev: MotionEvent) -> bool:
+        if ev == null or self.closing:
+            return false
+        val action = ev.getActionMasked()
+        var h = self.sheet.getHeight() as f32
+        if h <= 0.0f:
+            h = self.theme.dpf(320.0f)
+        if action == MotionEvent.ACTION_DOWN:
+            self.sheet.animate().cancel()
+            self.scrim.animate().cancel()
+            self.dragStartRawY = ev.getRawY()
+            self.dragLastDy = 0.0f
+            return true
+        elif action == MotionEvent.ACTION_MOVE:
+            var dy = ev.getRawY() - self.dragStartRawY
+            if dy < 0.0f:
+                dy = 0.0f
+            self.dragLastDy = dy
+            self.sheet.setTranslationY(dy)
+            self.scrim.setAlpha(1.0f - Md3Anim.clamp01(dy / h))
+            return true
+        elif action == MotionEvent.ACTION_UP or action == MotionEvent.ACTION_CANCEL:
+            var threshold = h * 0.28f
+            val maxThresh = self.theme.dpf(96.0f)
+            if threshold > maxThresh:
+                threshold = maxThresh
+            if action == MotionEvent.ACTION_UP and self.dragLastDy > threshold:
+                self.dismiss(null)
+            else:
+                self.sheet.animate().translationY(0.0f).setDuration(200 as i64).setInterpolator(Md3Anim.emphasizedDecelerate()).start()
+                self.scrim.animate().alpha(1.0f).setDuration(180 as i64).start()
+            return true
+        return false
+
+    fn show() -> void:
+        self.sheet.setAlpha(0.0f)
+        self.scrim.setAlpha(0.0f)
+        val vto = self.sheet.getViewTreeObserver()
+        if vto != null:
+            vto.addOnPreDrawListener(SheetPreDrawOpener(self.sheet, self.scrim, self.theme.dpf(340.0f)))
+        self.dlg.show()
+
+    fn dismiss(onAfterDismiss: Runnable) -> void:
+        if self.closing:
+            return
+        self.closing = true
+        Md3Anim.hideKeyboard(self.ctx, self.sheet)
+        var h = self.sheet.getHeight() as f32
+        if h <= 0.0f:
+            h = self.theme.dpf(360.0f)
+        val extra = self.sheetSlot.getPaddingBottom() as f32
+        val exitY = h + extra
+        self.sheet.animate().cancel()
+        self.scrim.animate().cancel()
+        self.scrim.animate().alpha(0.0f).setDuration(Md3Anim.DUR_SCRIM_OUT).setInterpolator(Md3Anim.emphasizedAccelerate()).start()
+        self.sheet.animate().translationY(exitY).setDuration(Md3Anim.DUR_SHEET_OUT).setInterpolator(Md3Anim.emphasizedAccelerate()).withEndAction(|| => {
+            self.finishDismiss(onAfterDismiss)
+        }).start()
+
+    fn finishDismiss(onAfterDismiss: Runnable) -> void:
+        try:
+            if self.dlg.isShowing():
+                self.dlg.dismiss()
+        catch e:
+            return
+        if onAfterDismiss != null:
+            onAfterDismiss.run()
+
+class Md3AnimatedDialog extends Dialog:
+    host: Md3DialogHost = null
+
+    init(ctx: Context):
+        super(ctx)
+
+    override fn cancel() -> void:
+        if self.host != null:
+            self.host.onCancelRequested()
+        else:
+            super.cancel()
+
+    override fn onBackPressed() -> void:
+        if self.host != null:
+            self.host.onCancelRequested()
+        else:
+            super.onBackPressed()
+
+    fn forceSuperDismiss() -> void:
+        super.dismiss()
+
+class Md3DialogHost:
+    ctx: Context
+    theme: Md3Theme
+    dlg: Md3AnimatedDialog
+    card: View
+    dimAnim: ValueAnimator = null
+    curDim: f32 = 0.0f
+    closing: bool = false
+    hideImeOnCancel: bool = false
+
+    init(ctx: Context, theme: Md3Theme, dlg: Md3AnimatedDialog, card: View, cardWidthPx: i32):
+        self.ctx = ctx
+        self.theme = theme
+        self.dlg = dlg
+        self.card = card
+        dlg.host = self
+
+        dlg.requestWindowFeature(Window.FEATURE_NO_TITLE)
+        dlg.setCancelable(true)
+        dlg.setCanceledOnTouchOutside(true)
+
+        val scroll = ScrollView(ctx)
+        scroll.setVerticalScrollBarEnabled(false)
+        scroll.addView(card, FrameLp(VgLp.MATCH_PARENT, VgLp.WRAP_CONTENT))
+
+        val outer = FrameLayout(ctx)
+        outer.addView(scroll, FrameLp(cardWidthPx, VgLp.WRAP_CONTENT, Gravity.CENTER))
+
+        dlg.setContentView(outer)
+        val win = dlg.getWindow()
+        if win != null:
+            win.setBackgroundDrawable(ColorDrawable(0))
+            win.setGravity(Gravity.CENTER)
+            win.setLayout(VgLp.MATCH_PARENT, VgLp.WRAP_CONTENT)
+            # Disable system dialog exit anim so dimAmount doesn't linger past card fade-out
+            win.setWindowAnimations(0)
+            win.addFlags(WmLp.FLAG_DIM_BEHIND)
+            win.setDimAmount(0.0f)
+            win.setSoftInputMode((WmLp.SOFT_INPUT_ADJUST_RESIZE | WmLp.SOFT_INPUT_STATE_UNCHANGED))
+
+    fn onCancelRequested() -> void:
+        self.dismiss(self.hideImeOnCancel, null)
+
+    fn applyDim(amount: f32) -> void:
+        self.curDim = amount
+        val win = self.dlg.getWindow()
+        if win != null:
+            win.setDimAmount(amount)
+
+    fn animateDim(fromDim: f32, toDim: f32, durMs: i64, entering: bool) -> void:
+        if self.dimAnim != null:
+            self.dimAnim.cancel()
+            self.dimAnim = null
+        val vals: [f32] = [0.0f, 1.0f]
+        val va = ValueAnimator.ofFloat(vals)
+        va.setDuration(durMs)
+        if entering:
+            va.setInterpolator(Md3Anim.emphasizedDecelerate())
+        else:
+            va.setInterpolator(Md3Anim.emphasizedAccelerate())
+        va.addUpdateListener(|anim| => {
+            val f = anim.getAnimatedFraction()
+            self.applyDim(Md3Anim.lerp(fromDim, toDim, f))
+        })
+        self.dimAnim = va
+        va.start()
+
+    fn show() -> void:
+        self.curDim = 0.0f
+        self.card.setAlpha(0.0f)
+        self.card.setScaleX(0.90f)
+        self.card.setScaleY(0.90f)
+        self.card.setTranslationY(self.theme.dpf(10.0f))
+        self.dlg.show()
+        self.animateDim(0.0f, 0.42f, Md3Anim.DUR_DIALOG_IN, true)
+        self.card.animate().cancel()
+        self.card.animate().alpha(1.0f).scaleX(1.0f).scaleY(1.0f).translationY(0.0f).setDuration(Md3Anim.DUR_DIALOG_IN).setInterpolator(Md3Anim.emphasizedDecelerate()).start()
+
+    fn dismiss(hideKeyboardOnClose: bool, onAfterDismiss: Runnable) -> void:
+        if self.closing:
+            return
+        self.closing = true
+        if hideKeyboardOnClose:
+            Md3Anim.hideKeyboard(self.ctx, self.card)
+        self.animateDim(self.curDim, 0.0f, Md3Anim.DUR_DIALOG_OUT, false)
+        self.card.animate().cancel()
+        self.card.animate().alpha(0.0f).scaleX(0.92f).scaleY(0.92f).translationY(self.theme.dpf(6.0f)).setDuration(Md3Anim.DUR_DIALOG_OUT).setInterpolator(Md3Anim.emphasizedAccelerate()).withEndAction(|| => {
+            self.finishDismiss(onAfterDismiss)
+        }).start()
+
+    fn finishDismiss(onAfterDismiss: Runnable) -> void:
+        if self.dimAnim != null:
+            self.dimAnim.cancel()
+            self.dimAnim = null
+        self.applyDim(0.0f)
+        try:
+            if self.dlg.isShowing():
+                self.dlg.forceSuperDismiss()
+        catch e:
+            return
+        if onAfterDismiss != null:
+            onAfterDismiss.run()
+
+test "md3 anim angle and color math":
+    assert Md3Anim.shortestAngleDelta(350.0f, 10.0f) == 20.0f
+    assert Md3Anim.shortestAngleDelta(10.0f, 350.0f) == -20.0f
+    assert Md3Anim.shortestAngleDelta(0.0f, 90.0f) == 90.0f
+    assert Md3Anim.lerpColor(0xFF000000, 0xFFFFFFFF, 0.0f) == 0xFF000000
+    assert Md3Anim.lerpColor(0xFF000000, 0xFFFFFFFF, 1.0f) == 0xFFFFFFFF

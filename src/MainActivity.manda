@@ -7,12 +7,11 @@ import android.net.Uri
 import android.os: Build$VERSION as BuildVersion, Bundle, Handler, Looper
 import android.provider.Settings
 import android.view: Gravity, View, ViewGroup$LayoutParams as VgLp, Window, WindowInsets$Type as InsetsType, WindowInsetsController
-import android.view.animation.PathInterpolator
 import android.widget: FrameLayout, FrameLayout$LayoutParams as FrameLp, LinearLayout, LinearLayout$LayoutParams as LinLp, ScrollView, TextView, Toast
 import java.lang: String as JString, System
 
 @activity(launcher=true, exported=true)
-class MainActivity extends Activity implements DateSelectCallback, NoteSheetCallback:
+class MainActivity extends Activity implements DateSelectCallback, NoteSheetCallback, LanguageSheetCallback:
     theme: Md3Theme = null
     store: NotesStore = null
     cleanupHandler: Handler = null
@@ -23,6 +22,7 @@ class MainActivity extends Activity implements DateSelectCallback, NoteSheetCall
     headerTitle: TextView = null
     headerSub: TextView = null
     todayChip: TextView = null
+    langBtn: TextView = null
     testBellBtn: FrameLayout = null
     countBadge: TextView = null
 
@@ -34,6 +34,8 @@ class MainActivity extends Activity implements DateSelectCallback, NoteSheetCall
     notesPage: FrameLayout = null
     notesList: LinearLayout = null
     emptyState: LinearLayout = null
+    emptyTitle: TextView = null
+    emptyHint: TextView = null
 
     calendarPage: ScrollView = null
     calendarPanel: CalendarPanel = null
@@ -42,10 +44,10 @@ class MainActivity extends Activity implements DateSelectCallback, NoteSheetCall
 
     navBar: LinearLayout = null
     fabBtn: FrameLayout = null
-    tab0Pill: FrameLayout = null
+    tab0PillBg: View = null
     tab0Icon: Md3IconView = null
     tab0Text: TextView = null
-    tab1Pill: FrameLayout = null
+    tab1PillBg: View = null
     tab1Icon: Md3IconView = null
     tab1Text: TextView = null
 
@@ -100,6 +102,7 @@ class MainActivity extends Activity implements DateSelectCallback, NoteSheetCall
 
     override fn onResume() -> void:
         super.onResume()
+        ReminderScheduler.ensureChannel(self)
         self.updatePermissionBanner()
         self.refreshAll()
 
@@ -169,9 +172,9 @@ class MainActivity extends Activity implements DateSelectCallback, NoteSheetCall
 
         hdr.addView(hdrTextCol, LinLp(0, VgLp.WRAP_CONTENT, 1.0f))
 
-        # Quick "Сегодня" chip (on Calendar tab when another date is picked)
+        # Quick "Сегодня" / "Today" chip (on Calendar tab when another date is picked)
         val tChip = TextView(self)
-        tChip.setText("Сегодня")
+        tChip.setText(I18n.s(self, "Сегодня", "Today"))
         tChip.setTextSize(13.0f)
         tChip.setTypeface(Typeface.DEFAULT_BOLD)
         tChip.setTextColor(t.onPrimaryContainer)
@@ -188,6 +191,17 @@ class MainActivity extends Activity implements DateSelectCallback, NoteSheetCall
         hdr.addView(tChip, tcLp)
         self.todayChip = tChip
 
+        val badge = TextView(self)
+        badge.setTextSize(13.0f)
+        badge.setTypeface(Typeface.DEFAULT_BOLD)
+        badge.setTextColor(t.onSecondaryContainer)
+        badge.setBackground(t.rounded(t.secondaryContainer, 12.0f))
+        badge.setPadding(t.dp(11), t.dp(6), t.dp(11), t.dp(6))
+        val badgeLp = LinLp(VgLp.WRAP_CONTENT, VgLp.WRAP_CONTENT)
+        badgeLp.rightMargin = t.dp(8)
+        hdr.addView(badge, badgeLp)
+        self.countBadge = badge
+
         # Test notification bell button
         val bellBtn = FrameLayout(self)
         bellBtn.setBackground(t.rippleRounded(t.surfaceContainer, 18.0f))
@@ -200,14 +214,21 @@ class MainActivity extends Activity implements DateSelectCallback, NoteSheetCall
         hdr.addView(bellBtn, bellLp)
         self.testBellBtn = bellBtn
 
-        val badge = TextView(self)
-        badge.setTextSize(13.0f)
-        badge.setTypeface(Typeface.DEFAULT_BOLD)
-        badge.setTextColor(t.onSecondaryContainer)
-        badge.setBackground(t.rounded(t.secondaryContainer, 12.0f))
-        badge.setPadding(t.dp(11), t.dp(6), t.dp(11), t.dp(6))
-        hdr.addView(badge, LinLp(VgLp.WRAP_CONTENT, VgLp.WRAP_CONTENT))
-        self.countBadge = badge
+        # Manual language switch pill (RU / EN) pinned at right edge
+        val lBtn = TextView(self)
+        lBtn.setText(I18n.langBadgeText(self))
+        lBtn.setTextSize(13.0f)
+        lBtn.setTypeface(Typeface.DEFAULT_BOLD)
+        lBtn.setTextColor(t.onSurfaceVariant)
+        lBtn.setGravity(Gravity.CENTER)
+        lBtn.setBackground(t.rippleRounded(t.surfaceContainer, 18.0f))
+        lBtn.setPadding(t.dp(12), 0, t.dp(12), 0)
+        lBtn.setOnClickListener(|v| => {
+            LanguageSheet.show(self, self.theme, self)
+        })
+        val lLp = LinLp(VgLp.WRAP_CONTENT, t.dp(38))
+        hdr.addView(lBtn, lLp)
+        self.langBtn = lBtn
 
         self.headerWrap = hdr
         col.addView(hdr, LinLp(VgLp.MATCH_PARENT, VgLp.WRAP_CONTENT))
@@ -219,14 +240,14 @@ class MainActivity extends Activity implements DateSelectCallback, NoteSheetCall
         banner.setBackground(t.rounded(t.tertiaryContainer, 18.0f))
         banner.setPadding(t.dp(14), t.dp(10), t.dp(12), t.dp(10))
         val bMsg = TextView(self)
-        bMsg.setText("Разреши уведомления, чтобы напоминания приходили вовремя")
+        bMsg.setText(I18n.s(self, "Разреши уведомления, чтобы напоминания приходили вовремя", "Allow notifications so reminders arrive on time"))
         bMsg.setTextSize(13.0f)
         bMsg.setTextColor(t.onTertiaryContainer)
         banner.addView(bMsg, LinLp(0, VgLp.WRAP_CONTENT, 1.0f))
         self.permMsg = bMsg
 
         val bBtn = TextView(self)
-        bBtn.setText("Разрешить")
+        bBtn.setText(I18n.s(self, "Разрешить", "Allow"))
         bBtn.setTextSize(13.0f)
         bBtn.setTypeface(Typeface.DEFAULT_BOLD)
         bBtn.setTextColor(t.onPrimary)
@@ -276,21 +297,23 @@ class MainActivity extends Activity implements DateSelectCallback, NoteSheetCall
         emp.addView(empIconBox, eibLp)
 
         val empTitle = TextView(self)
-        empTitle.setText("Дел пока нет")
+        empTitle.setText(I18n.s(self, "Дел пока нет", "No reminders yet"))
         empTitle.setTextSize(18.0f)
         empTitle.setTypeface(Typeface.DEFAULT_BOLD)
         empTitle.setTextColor(t.onSurface)
         empTitle.setGravity(Gravity.CENTER)
         emp.addView(empTitle, LinLp(VgLp.WRAP_CONTENT, VgLp.WRAP_CONTENT))
+        self.emptyTitle = empTitle
 
         val empHint = TextView(self)
-        empHint.setText("Нажми +, чтобы добавить напоминание со временем")
+        empHint.setText(I18n.s(self, "Нажми +, чтобы добавить напоминание со временем", "Tap + to add a timed reminder"))
         empHint.setTextSize(14.0f)
         empHint.setTextColor(t.onSurfaceVariant)
         empHint.setGravity(Gravity.CENTER)
         val ehLp = LinLp(VgLp.WRAP_CONTENT, VgLp.WRAP_CONTENT)
         ehLp.topMargin = t.dp(6)
         emp.addView(empHint, ehLp)
+        self.emptyHint = empHint
 
         nPage.addView(emp, FrameLp(VgLp.MATCH_PARENT, VgLp.MATCH_PARENT))
         self.emptyState = emp
@@ -341,11 +364,14 @@ class MainActivity extends Activity implements DateSelectCallback, NoteSheetCall
         tab0.setOrientation(LinearLayout.VERTICAL)
         tab0.setGravity(Gravity.CENTER)
         val t0Pill = FrameLayout(self)
+        val t0Bg = View(self)
+        t0Bg.setBackground(t.rounded(t.secondaryContainer, 16.0f))
+        t0Pill.addView(t0Bg, FrameLp(VgLp.MATCH_PARENT, VgLp.MATCH_PARENT))
         val t0Icon = Md3IconView(self, Md3Icon.KIND_LIST, t.onSecondaryContainer, 2.1f)
         t0Pill.addView(t0Icon, FrameLp(t.dp(22), t.dp(22), Gravity.CENTER))
         tab0.addView(t0Pill, LinLp(t.dp(64), t.dp(32)))
         val t0Txt = TextView(self)
-        t0Txt.setText("Напоминания")
+        t0Txt.setText(I18n.s(self, "Напоминания", "Reminders"))
         t0Txt.setTextSize(12.0f)
         t0Txt.setGravity(Gravity.CENTER)
         val t0TxtLp = LinLp(VgLp.WRAP_CONTENT, VgLp.WRAP_CONTENT)
@@ -355,7 +381,7 @@ class MainActivity extends Activity implements DateSelectCallback, NoteSheetCall
             self.switchTab(0)
         })
         nav.addView(tab0, LinLp(0, VgLp.WRAP_CONTENT, 1.0f))
-        self.tab0Pill = t0Pill
+        self.tab0PillBg = t0Bg
         self.tab0Icon = t0Icon
         self.tab0Text = t0Txt
 
@@ -364,11 +390,15 @@ class MainActivity extends Activity implements DateSelectCallback, NoteSheetCall
         tab1.setOrientation(LinearLayout.VERTICAL)
         tab1.setGravity(Gravity.CENTER)
         val t1Pill = FrameLayout(self)
+        val t1Bg = View(self)
+        t1Bg.setBackground(t.rounded(t.secondaryContainer, 16.0f))
+        t1Bg.setVisibility(View.INVISIBLE)
+        t1Pill.addView(t1Bg, FrameLp(VgLp.MATCH_PARENT, VgLp.MATCH_PARENT))
         val t1Icon = Md3IconView(self, Md3Icon.KIND_CALENDAR, t.onSurfaceVariant, 2.1f)
         t1Pill.addView(t1Icon, FrameLp(t.dp(22), t.dp(22), Gravity.CENTER))
         tab1.addView(t1Pill, LinLp(t.dp(64), t.dp(32)))
         val t1Txt = TextView(self)
-        t1Txt.setText("Календарь")
+        t1Txt.setText(I18n.s(self, "Календарь", "Calendar"))
         t1Txt.setTextSize(12.0f)
         t1Txt.setGravity(Gravity.CENTER)
         val t1TxtLp = LinLp(VgLp.WRAP_CONTENT, VgLp.WRAP_CONTENT)
@@ -378,7 +408,7 @@ class MainActivity extends Activity implements DateSelectCallback, NoteSheetCall
             self.switchTab(1)
         })
         nav.addView(tab1, LinLp(0, VgLp.WRAP_CONTENT, 1.0f))
-        self.tab1Pill = t1Pill
+        self.tab1PillBg = t1Bg
         self.tab1Icon = t1Icon
         self.tab1Text = t1Txt
 
@@ -420,6 +450,11 @@ class MainActivity extends Activity implements DateSelectCallback, NoteSheetCall
         self.updatePermissionBanner()
 
     fn onFabClicked() -> void:
+        if self.fabBtn != null:
+            self.fabBtn.animate().cancel()
+            self.fabBtn.setScaleX(0.92f)
+            self.fabBtn.setScaleY(0.92f)
+            self.fabBtn.animate().scaleX(1.0f).scaleY(1.0f).setDuration(200 as i64).setInterpolator(Md3Anim.emphasizedDecelerate()).start()
         var defaultDate = DateUtils.todayKey()
         if self.activeTab == 1:
             defaultDate = self.selectedDate
@@ -427,11 +462,11 @@ class MainActivity extends Activity implements DateSelectCallback, NoteSheetCall
 
     fn onTestBellClicked() -> void:
         if !ReminderScheduler.areNotificationsEnabled(self):
-            Toast.makeText(self, "Сначала включи уведомления в настройках", Toast.LENGTH_SHORT).show()
+            Toast.makeText(self, I18n.s(self, "Сначала включи уведомления в настройках", "Enable notifications in settings first"), Toast.LENGTH_SHORT).show()
             self.openNotificationSettings()
             return
         ReminderScheduler.sendTestNotification(self)
-        Toast.makeText(self, "Тестовое уведомление отправлено", Toast.LENGTH_SHORT).show()
+        Toast.makeText(self, I18n.s(self, "Тестовое уведомление отправлено", "Test notification sent"), Toast.LENGTH_SHORT).show()
 
     fn maybeRequestNotificationPermission() -> void:
         if BuildVersion.SDK_INT >= 33:
@@ -476,14 +511,14 @@ class MainActivity extends Activity implements DateSelectCallback, NoteSheetCall
                 notifGranted = false
         if !notifGranted:
             self.permMode = 1
-            self.permMsg.setText("Разреши уведомления, чтобы напоминания приходили вовремя")
-            self.permBtn.setText("Разрешить")
+            self.permMsg.setText(I18n.s(self, "Разреши уведомления, чтобы напоминания приходили вовремя", "Allow notifications so reminders arrive on time"))
+            self.permBtn.setText(I18n.s(self, "Разрешить", "Allow"))
             self.permBanner.setVisibility(View.VISIBLE)
             return
         if !ReminderScheduler.hasExactAlarmPermission(self):
             self.permMode = 2
-            self.permMsg.setText("Включи «Точные будильники», чтобы уведы не задерживались")
-            self.permBtn.setText("Включить")
+            self.permMsg.setText(I18n.s(self, "Включи «Точные будильники», чтобы уведы не задерживались", "Enable exact alarms so reminders aren't delayed"))
+            self.permBtn.setText(I18n.s(self, "Включить", "Enable"))
             self.permBanner.setVisibility(View.VISIBLE)
             return
         self.permMode = 0
@@ -515,12 +550,12 @@ class MainActivity extends Activity implements DateSelectCallback, NoteSheetCall
         val t = self.theme
         val shift = t.dpf(28.0f)
         if toTab == 0:
-            self.runTabAnim(self.calendarPage, self.notesPage, shift, 0.0f - shift, fromTab, self.tab0Pill)
+            self.runTabAnim(self.calendarPage, self.notesPage, shift, 0.0f - shift, fromTab, self.tab0PillBg, self.tab1PillBg)
         else:
-            self.runTabAnim(self.notesPage, self.calendarPage, 0.0f - shift, shift, fromTab, self.tab1Pill)
+            self.runTabAnim(self.notesPage, self.calendarPage, 0.0f - shift, shift, fromTab, self.tab1PillBg, self.tab0PillBg)
 
-    fn runTabAnim(outView: View, inView: View, outShift: f32, inShift: f32, hidingTab: i32, activePill: View) -> void:
-        val interp = PathInterpolator(0.2f, 0.0f, 0.0f, 1.0f)
+    fn runTabAnim(outView: View, inView: View, outShift: f32, inShift: f32, hidingTab: i32, activePillBg: View, inactivePillBg: View) -> void:
+        val interp = Md3Anim.emphasized()
 
         outView.animate().cancel()
         inView.animate().cancel()
@@ -540,21 +575,27 @@ class MainActivity extends Activity implements DateSelectCallback, NoteSheetCall
             outView.setTranslationX(0.0f)
         }).start()
 
-        # MD3 active pill & FAB micro-motion
-        activePill.animate().cancel()
-        activePill.setScaleX(0.65f)
-        activePill.setAlpha(0.4f)
-        activePill.animate().scaleX(1.0f).alpha(1.0f).setDuration(220 as i64).setInterpolator(interp).start()
-
-        if self.fabBtn != null:
-            self.fabBtn.animate().cancel()
-            self.fabBtn.setScaleX(0.92f)
-            self.fabBtn.setScaleY(0.92f)
-            self.fabBtn.animate().scaleX(1.0f).scaleY(1.0f).setDuration(220 as i64).setInterpolator(interp).start()
+        # Animate only pill background so tab icons never squash or jump
+        if inactivePillBg != null:
+            inactivePillBg.animate().cancel()
+            inactivePillBg.setScaleX(1.0f)
+            inactivePillBg.setAlpha(1.0f)
+            inactivePillBg.setVisibility(View.INVISIBLE)
+        if activePillBg != null:
+            activePillBg.animate().cancel()
+            activePillBg.setVisibility(View.VISIBLE)
+            activePillBg.setScaleX(0.65f)
+            activePillBg.setAlpha(0.4f)
+            activePillBg.animate().scaleX(1.0f).alpha(1.0f).setDuration(220 as i64).setInterpolator(interp).start()
 
     override fn onDateSelected(dateKey: String) -> void:
         self.selectedDate = dateKey
         self.refreshAll()
+        if self.calDayList != null:
+            self.calDayList.animate().cancel()
+            self.calDayList.setAlpha(0.25f)
+            self.calDayList.setTranslationY(self.theme.dpf(8.0f))
+            self.calDayList.animate().alpha(1.0f).translationY(0.0f).setDuration(200 as i64).setInterpolator(Md3Anim.emphasizedDecelerate()).start()
 
     override fn onNoteSaved(title: String, dateKey: String, timeMinutes: i32, existing: NoteItem) -> void:
         val triggerMs = DateUtils.computeTriggerMs(dateKey, timeMinutes)
@@ -579,6 +620,11 @@ class MainActivity extends Activity implements DateSelectCallback, NoteSheetCall
             self.store.deleteNote(existing.id)
             ReminderScheduler.scheduleNextCleanup(self)
             self.refreshAll()
+
+    override fn onLanguageSelected(mode: String) -> void:
+        ReminderScheduler.ensureChannel(self)
+        self.updatePermissionBanner()
+        self.refreshAll()
 
     fn toggleNoteDone(note: NoteItem) -> void:
         val newDone = !note.done
@@ -618,10 +664,42 @@ class MainActivity extends Activity implements DateSelectCallback, NoteSheetCall
         val dayItems = self.store.getNotesForDate(self.selectedDate)
         val dayCount = dayItems.size()
 
+        val ru = I18n.isRuCtx(self)
         val isToday = self.selectedDate.equals(DateUtils.todayKey())
+        if self.langBtn != null:
+            self.langBtn.setText(I18n.langBadgeText(self))
+        if self.todayChip != null:
+            if ru:
+                self.todayChip.setText("Сегодня")
+            else:
+                self.todayChip.setText("Today")
+        if self.tab0Text != null:
+            if ru:
+                self.tab0Text.setText("Напоминания")
+            else:
+                self.tab0Text.setText("Reminders")
+        if self.tab1Text != null:
+            if ru:
+                self.tab1Text.setText("Календарь")
+            else:
+                self.tab1Text.setText("Calendar")
+        if self.emptyTitle != null:
+            if ru:
+                self.emptyTitle.setText("Дел пока нет")
+            else:
+                self.emptyTitle.setText("No reminders yet")
+        if self.emptyHint != null:
+            if ru:
+                self.emptyHint.setText("Нажми +, чтобы добавить напоминание со временем")
+            else:
+                self.emptyHint.setText("Tap + to add a timed reminder")
+
         if self.activeTab == 0:
-            self.headerTitle.setText("Напоминания")
-            self.headerSub.setText(DateUtils.dateSubtitle(DateUtils.todayKey()))
+            if ru:
+                self.headerTitle.setText("Напоминания")
+            else:
+                self.headerTitle.setText("Reminder")
+            self.headerSub.setText(DateUtils.dateSubtitleLoc(DateUtils.todayKey(), ru))
             self.todayChip.setVisibility(View.GONE)
             self.testBellBtn.setVisibility(View.VISIBLE)
             self.countBadge.setText(JString.valueOf(allCount))
@@ -630,8 +708,12 @@ class MainActivity extends Activity implements DateSelectCallback, NoteSheetCall
                 badgeVis = View.VISIBLE
             self.countBadge.setVisibility(badgeVis)
         else:
-            self.headerTitle.setText("Календарь")
-            self.headerSub.setText("Выбери дату")
+            if ru:
+                self.headerTitle.setText("Календарь")
+                self.headerSub.setText("Выбери дату")
+            else:
+                self.headerTitle.setText("Calendar")
+                self.headerSub.setText("Pick a date")
             var chipVis = View.VISIBLE
             if isToday:
                 chipVis = View.GONE
@@ -641,20 +723,20 @@ class MainActivity extends Activity implements DateSelectCallback, NoteSheetCall
 
         # Nav bar active state
         if self.activeTab == 0:
-            self.tab0Pill.setBackground(t.rounded(t.secondaryContainer, 16.0f))
+            self.tab0PillBg.setVisibility(View.VISIBLE)
             self.tab0Icon.setTintColor(t.onSecondaryContainer)
             self.tab0Text.setTextColor(t.onSurface)
             self.tab0Text.setTypeface(Typeface.DEFAULT_BOLD)
-            self.tab1Pill.setBackground(null)
+            self.tab1PillBg.setVisibility(View.INVISIBLE)
             self.tab1Icon.setTintColor(t.onSurfaceVariant)
             self.tab1Text.setTextColor(t.onSurfaceVariant)
             self.tab1Text.setTypeface(null)
         else:
-            self.tab1Pill.setBackground(t.rounded(t.secondaryContainer, 16.0f))
+            self.tab1PillBg.setVisibility(View.VISIBLE)
             self.tab1Icon.setTintColor(t.onSecondaryContainer)
             self.tab1Text.setTextColor(t.onSurface)
             self.tab1Text.setTypeface(Typeface.DEFAULT_BOLD)
-            self.tab0Pill.setBackground(null)
+            self.tab0PillBg.setVisibility(View.INVISIBLE)
             self.tab0Icon.setTintColor(t.onSurfaceVariant)
             self.tab0Text.setTextColor(t.onSurfaceVariant)
             self.tab0Text.setTypeface(null)
@@ -681,11 +763,19 @@ class MainActivity extends Activity implements DateSelectCallback, NoteSheetCall
 
         # Render Calendar Preview List on Tab 1
         self.calendarPanel.refresh()
-        self.calDayHeader.setText(f"{DateUtils.dateTitle(self.selectedDate)} · {dayCount} дел")
+        if ru:
+            self.calDayHeader.setText(f"{DateUtils.dateTitleLoc(self.selectedDate, true)} · {dayCount} дел")
+        elif dayCount == 1:
+            self.calDayHeader.setText(f"{DateUtils.dateTitleLoc(self.selectedDate, false)} · 1 reminder")
+        else:
+            self.calDayHeader.setText(f"{DateUtils.dateTitleLoc(self.selectedDate, false)} · {dayCount} reminders")
         self.calDayList.removeAllViews()
         if dayCount == 0:
             val noTv = TextView(self)
-            noTv.setText("На выбранную дату дел нет — нажми +, чтобы добавить")
+            if ru:
+                noTv.setText("На выбранную дату дел нет — нажми +, чтобы добавить")
+            else:
+                noTv.setText("No reminders on this date — tap + to add one")
             noTv.setTextSize(14.0f)
             noTv.setTextColor(t.onSurfaceVariant)
             noTv.setPadding(t.dp(4), t.dp(6), t.dp(4), t.dp(16))
@@ -704,6 +794,7 @@ class MainActivity extends Activity implements DateSelectCallback, NoteSheetCall
 
     fn buildDateSectionHeader(dateKey: String, isFirst: bool) -> View:
         val t = self.theme
+        val ru = I18n.isRuCtx(self)
         val row = LinearLayout(self)
         row.setOrientation(LinearLayout.HORIZONTAL)
         row.setGravity(Gravity.CENTER_VERTICAL)
@@ -713,7 +804,7 @@ class MainActivity extends Activity implements DateSelectCallback, NoteSheetCall
         row.setPadding(t.dp(4), t.dp(topDp), t.dp(4), t.dp(8))
 
         val leftTv = TextView(self)
-        leftTv.setText(DateUtils.dateTitle(dateKey))
+        leftTv.setText(DateUtils.dateTitleLoc(dateKey, ru))
         leftTv.setTextSize(17.0f)
         leftTv.setTypeface(Typeface.DEFAULT_BOLD)
         var titleCol = t.onSurface
@@ -723,20 +814,26 @@ class MainActivity extends Activity implements DateSelectCallback, NoteSheetCall
         row.addView(leftTv, LinLp(0, VgLp.WRAP_CONTENT, 1.0f))
 
         val rightTv = TextView(self)
-        rightTv.setText(DateUtils.dateShortChip(dateKey))
+        rightTv.setText(DateUtils.dateShortChipLoc(dateKey, ru))
         rightTv.setTextSize(12.0f)
         rightTv.setTextColor(t.onSurfaceVariant)
         row.addView(rightTv, LinLp(VgLp.WRAP_CONTENT, VgLp.WRAP_CONTENT))
         return row
 
-    fn formatDoneStatus(doneAtMs: i64) -> String:
+    fn formatDoneStatus(doneAtMs: i64, ru: bool) -> String:
         if doneAtMs <= (0 as i64):
-            return "Выполнено"
+            if ru:
+                return "Выполнено"
+            return "Done"
         val remMs: i64 = (doneAtMs + NotesStore.DONE_EXPIRE_MS) - System.currentTimeMillis()
         val remMin = ((remMs + (59999 as i64)) / (60000 as i64)) as i32
         if remMin <= 1:
-            return "Выполнено · удалится < 1 мин"
-        return f"Выполнено · удалится через {remMin} мин"
+            if ru:
+                return "Выполнено · удалится < 1 мин"
+            return "Done · deletes in < 1 min"
+        if ru:
+            return f"Выполнено · удалится через {remMin} мин"
+        return f"Done · deletes in {remMin} min"
 
     fn buildNoteCard(note: NoteItem) -> View:
         val t = self.theme
@@ -779,9 +876,10 @@ class MainActivity extends Activity implements DateSelectCallback, NoteSheetCall
             titleTv.setTextColor(t.onSurface)
         textCol.addView(titleTv, LinLp(VgLp.MATCH_PARENT, VgLp.WRAP_CONTENT))
 
+        val ru = I18n.isRuCtx(self)
         if note.done:
             val stTv = TextView(self)
-            stTv.setText(self.formatDoneStatus(note.doneAtMs))
+            stTv.setText(self.formatDoneStatus(note.doneAtMs, ru))
             stTv.setTextSize(12.0f)
             stTv.setTextColor(t.outline)
             val stLp = LinLp(VgLp.WRAP_CONTENT, VgLp.WRAP_CONTENT)
@@ -789,7 +887,10 @@ class MainActivity extends Activity implements DateSelectCallback, NoteSheetCall
             textCol.addView(stTv, stLp)
         elif note.stage > 0 and note.stage <= ReminderConst.MAX_REPEATS:
             val stTv = TextView(self)
-            stTv.setText("Повтор " + JString.valueOf(note.stage) + "/" + JString.valueOf(ReminderConst.MAX_REPEATS) + " · через 10 мин")
+            if ru:
+                stTv.setText("Повтор " + JString.valueOf(note.stage) + "/" + JString.valueOf(ReminderConst.MAX_REPEATS) + " · через 10 мин")
+            else:
+                stTv.setText("Repeat " + JString.valueOf(note.stage) + "/" + JString.valueOf(ReminderConst.MAX_REPEATS) + " · in 10 min")
             stTv.setTextSize(12.0f)
             stTv.setTypeface(Typeface.DEFAULT_BOLD)
             stTv.setTextColor(t.primary)

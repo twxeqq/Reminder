@@ -230,6 +230,7 @@ object Md3Icon:
     const KIND_BELL: i32 = 7
     const KIND_TRASH: i32 = 8
     const KIND_CLOCK: i32 = 9
+    const KIND_KEYBOARD: i32 = 10
 
 class Md3IconView extends View:
     kind: i32 = 1
@@ -285,6 +286,25 @@ class Md3IconView extends View:
             path.lineTo(ox + s * 0.43f, oy + s * 0.70f)
             path.lineTo(ox + s * 0.76f, oy + s * 0.32f)
             canvas.drawPath(path, p)
+        elif k == Md3Icon.KIND_KEYBOARD:
+            val l = ox + s * 0.14f
+            val t = oy + s * 0.28f
+            val r = ox + s * 0.86f
+            val b = oy + s * 0.74f
+            val rad = s * 0.08f
+            canvas.drawRoundRect(l, t, r, b, rad, rad, p)
+            p.setStyle(PaintStyle.FILL)
+            val dotR = s * 0.042f
+            val y1 = oy + s * 0.42f
+            val y2 = oy + s * 0.54f
+            var xi = 0
+            while xi < 4:
+                val dx = ox + s * (0.28f + (xi as f32) * 0.145f)
+                canvas.drawCircle(dx, y1, dotR, p)
+                canvas.drawCircle(dx, y2, dotR, p)
+                xi += 1
+            p.setStyle(PaintStyle.STROKE)
+            canvas.drawLine(ox + s * 0.34f, oy + s * 0.64f, ox + s * 0.66f, oy + s * 0.64f, p)
         elif k == Md3Icon.KIND_LEFT:
             val path = self.path
             path.reset()
@@ -292,6 +312,25 @@ class Md3IconView extends View:
             path.lineTo(ox + s * 0.36f, oy + s * 0.50f)
             path.lineTo(ox + s * 0.60f, oy + s * 0.76f)
             canvas.drawPath(path, p)
+        elif k == Md3Icon.KIND_KEYBOARD:
+            val l = ox + s * 0.14f
+            val t = oy + s * 0.28f
+            val r = ox + s * 0.86f
+            val b = oy + s * 0.74f
+            val rad = s * 0.08f
+            canvas.drawRoundRect(l, t, r, b, rad, rad, p)
+            p.setStyle(PaintStyle.FILL)
+            val dotR = s * 0.042f
+            val y1 = oy + s * 0.42f
+            val y2 = oy + s * 0.54f
+            var xi = 0
+            while xi < 4:
+                val dx = ox + s * (0.28f + (xi as f32) * 0.145f)
+                canvas.drawCircle(dx, y1, dotR, p)
+                canvas.drawCircle(dx, y2, dotR, p)
+                xi += 1
+            p.setStyle(PaintStyle.STROKE)
+            canvas.drawLine(ox + s * 0.34f, oy + s * 0.64f, ox + s * 0.66f, oy + s * 0.64f, p)
         elif k == Md3Icon.KIND_RIGHT:
             val path = self.path
             path.reset()
@@ -299,6 +338,25 @@ class Md3IconView extends View:
             path.lineTo(ox + s * 0.64f, oy + s * 0.50f)
             path.lineTo(ox + s * 0.40f, oy + s * 0.76f)
             canvas.drawPath(path, p)
+        elif k == Md3Icon.KIND_KEYBOARD:
+            val l = ox + s * 0.14f
+            val t = oy + s * 0.28f
+            val r = ox + s * 0.86f
+            val b = oy + s * 0.74f
+            val rad = s * 0.08f
+            canvas.drawRoundRect(l, t, r, b, rad, rad, p)
+            p.setStyle(PaintStyle.FILL)
+            val dotR = s * 0.042f
+            val y1 = oy + s * 0.42f
+            val y2 = oy + s * 0.54f
+            var xi = 0
+            while xi < 4:
+                val dx = ox + s * (0.28f + (xi as f32) * 0.145f)
+                canvas.drawCircle(dx, y1, dotR, p)
+                canvas.drawCircle(dx, y2, dotR, p)
+                xi += 1
+            p.setStyle(PaintStyle.STROKE)
+            canvas.drawLine(ox + s * 0.34f, oy + s * 0.64f, ox + s * 0.66f, oy + s * 0.64f, p)
         elif k == Md3Icon.KIND_LIST:
             # 3 rounded checklist lines + tiny dots
             val x1 = ox + s * 0.34f
@@ -346,6 +404,25 @@ class Md3IconView extends View:
             path.quadTo(ox + s * 0.70f, oy + s * 0.22f, ox + s * 0.70f, oy + s * 0.46f)
             path.lineTo(ox + s * 0.70f, oy + s * 0.68f)
             canvas.drawPath(path, p)
+        elif k == Md3Icon.KIND_KEYBOARD:
+            val l = ox + s * 0.14f
+            val t = oy + s * 0.28f
+            val r = ox + s * 0.86f
+            val b = oy + s * 0.74f
+            val rad = s * 0.08f
+            canvas.drawRoundRect(l, t, r, b, rad, rad, p)
+            p.setStyle(PaintStyle.FILL)
+            val dotR = s * 0.042f
+            val y1 = oy + s * 0.42f
+            val y2 = oy + s * 0.54f
+            var xi = 0
+            while xi < 4:
+                val dx = ox + s * (0.28f + (xi as f32) * 0.145f)
+                canvas.drawCircle(dx, y1, dotR, p)
+                canvas.drawCircle(dx, y2, dotR, p)
+                xi += 1
+            p.setStyle(PaintStyle.STROKE)
+            canvas.drawLine(ox + s * 0.34f, oy + s * 0.64f, ox + s * 0.66f, oy + s * 0.64f, p)
             canvas.drawLine(ox + s * 0.44f, oy + s * 0.78f, ox + s * 0.56f, oy + s * 0.78f, p)
         elif k == Md3Icon.KIND_TRASH:
             canvas.drawLine(ox + s * 0.22f, oy + s * 0.30f, ox + s * 0.78f, oy + s * 0.30f, p)
@@ -357,3 +434,22 @@ class Md3IconView extends View:
             path.lineTo(ox + s * 0.66f, oy + s * 0.78f)
             path.lineTo(ox + s * 0.70f, oy + s * 0.30f)
             canvas.drawPath(path, p)
+        elif k == Md3Icon.KIND_KEYBOARD:
+            val l = ox + s * 0.14f
+            val t = oy + s * 0.28f
+            val r = ox + s * 0.86f
+            val b = oy + s * 0.74f
+            val rad = s * 0.08f
+            canvas.drawRoundRect(l, t, r, b, rad, rad, p)
+            p.setStyle(PaintStyle.FILL)
+            val dotR = s * 0.042f
+            val y1 = oy + s * 0.42f
+            val y2 = oy + s * 0.54f
+            var xi = 0
+            while xi < 4:
+                val dx = ox + s * (0.28f + (xi as f32) * 0.145f)
+                canvas.drawCircle(dx, y1, dotR, p)
+                canvas.drawCircle(dx, y2, dotR, p)
+                xi += 1
+            p.setStyle(PaintStyle.STROKE)
+            canvas.drawLine(ox + s * 0.34f, oy + s * 0.64f, ox + s * 0.66f, oy + s * 0.64f, p)

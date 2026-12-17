@@ -1,3 +1,4 @@
 dist/
 stubs/
 .manda_cache/
+classes.dex

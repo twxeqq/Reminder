@@ -16,6 +16,7 @@ class CalendarPanel:
     callback: DateSelectCallback
     root: LinearLayout
     monthLabel: TextView
+    wdRow: LinearLayout
     gridContainer: LinearLayout
     viewYear: i32 = 2026
     viewMonth1: i32 = 12
@@ -78,11 +79,9 @@ class CalendarPanel:
         val wdLp = LinLp(VgLp.MATCH_PARENT, VgLp.WRAP_CONTENT)
         wdLp.topMargin = t.dp(10)
         wdLp.bottomMargin = t.dp(4)
-        val names: [String] = ["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"]
         var wi = 0
         while wi < 7:
             val tv = TextView(ctx)
-            tv.setText(names[wi])
             tv.setTextSize(12.0f)
             tv.setTypeface(Typeface.DEFAULT_BOLD)
             var wdCol = t.onSurfaceVariant
@@ -93,6 +92,7 @@ class CalendarPanel:
             wdRow.addView(tv, LinLp(0, VgLp.WRAP_CONTENT, 1.0f))
             wi += 1
         card.addView(wdRow, wdLp)
+        self.wdRow = wdRow
 
         val grid = LinearLayout(ctx)
         grid.setOrientation(LinearLayout.VERTICAL)
@@ -105,10 +105,18 @@ class CalendarPanel:
     fn getView() -> View = self.root
 
     fn setSelectedDate(dateKey: String) -> void:
+        val prevYm = self.viewYear * 12 + self.viewMonth1
         self.selectedKey = dateKey
         self.viewYear = DateUtils.parseYear(dateKey)
         self.viewMonth1 = DateUtils.parseMonth1(dateKey)
+        val nextYm = self.viewYear * 12 + self.viewMonth1
         self.renderGrid()
+        if nextYm != prevYm:
+            var dir = 1
+            if nextYm < prevYm:
+                dir = -1
+            Md3Anim.animateHorizontalSwap(self.monthLabel, dir, self.theme.dpf(18.0f))
+            Md3Anim.animateHorizontalSwap(self.gridContainer, dir, self.theme.dpf(26.0f))
 
     fn refresh() -> void:
         self.renderGrid()
@@ -125,12 +133,31 @@ class CalendarPanel:
         self.viewYear = y
         self.viewMonth1 = m
         self.renderGrid()
+        Md3Anim.animateHorizontalSwap(self.monthLabel, delta, self.theme.dpf(18.0f))
+        Md3Anim.animateHorizontalSwap(self.gridContainer, delta, self.theme.dpf(26.0f))
+
+    fn syncWeekdayLabels(ru: bool) -> void:
+        if self.wdRow == null:
+            return
+        val ruNames: [String] = ["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"]
+        val enNames: [String] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+        var wi = 0
+        while wi < 7:
+            val tv = self.wdRow.getChildAt(wi) as TextView
+            if tv != null:
+                if ru:
+                    tv.setText(ruNames[wi])
+                else:
+                    tv.setText(enNames[wi])
+            wi += 1
 
     fn renderGrid() -> void:
         val t = self.theme
         val y = self.viewYear
         val m = self.viewMonth1
-        self.monthLabel.setText(DateUtils.monthTitle(y, m))
+        val ru = I18n.isRuCtx(self.ctx)
+        self.syncWeekdayLabels(ru)
+        self.monthLabel.setText(DateUtils.monthTitleLoc(y, m, ru))
 
         val grid = self.gridContainer
         grid.removeAllViews()

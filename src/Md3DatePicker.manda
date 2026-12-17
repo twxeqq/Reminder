@@ -1,0 +1,323 @@
+package com.myworks.reminder
+
+import android.content.Context
+import android.graphics.Typeface
+import android.view: Gravity, View, ViewGroup$LayoutParams as VgLp
+import android.widget: FrameLayout, FrameLayout$LayoutParams as FrameLp, LinearLayout, LinearLayout$LayoutParams as LinLp, TextView
+import java.lang.String as JString
+
+interface Md3DatePickerCallback:
+    fn onDatePicked(dateKey: String) -> void
+
+class Md3DatePicker:
+    ctx: Context
+    theme: Md3Theme
+    dlg: Md3AnimatedDialog
+    host: Md3DialogHost = null
+    cb: Md3DatePickerCallback
+    selectedKey: String = ""
+    viewYear: i32 = 2026
+    viewMonth1: i32 = 12
+
+    headlineTv: TextView = null
+    monthLabel: TextView = null
+    gridContainer: LinearLayout = null
+
+    init(ctx: Context, theme: Md3Theme, initialDateKey: String, cb: Md3DatePickerCallback):
+        self.ctx = ctx
+        self.theme = theme
+        self.cb = cb
+        self.dlg = Md3AnimatedDialog(ctx)
+        var startKey = initialDateKey
+        if startKey == null or startKey.length() != 10:
+            startKey = DateUtils.todayKey()
+        self.selectedKey = startKey
+        self.viewYear = DateUtils.parseYear(startKey)
+        self.viewMonth1 = DateUtils.parseMonth1(startKey)
+
+    static fn show(ctx: Context, theme: Md3Theme, initialDateKey: String, cb: Md3DatePickerCallback) -> void:
+        val p = Md3DatePicker(ctx, theme, initialDateKey, cb)
+        p.present()
+
+    fn present() -> void:
+        val ctx = self.ctx
+        val t = self.theme
+        val ru = I18n.isRuCtx(ctx)
+
+        val card = LinearLayout(ctx)
+        card.setOrientation(LinearLayout.VERTICAL)
+        card.setBackground(t.rounded(t.surfaceHigh, 28.0f))
+
+        # MD3 DatePicker header (compact so it fits comfortably above an open keyboard)
+        val hdr = LinearLayout(ctx)
+        hdr.setOrientation(LinearLayout.VERTICAL)
+        hdr.setPadding(t.dp(20), t.dp(14), t.dp(20), t.dp(10))
+
+        val supTv = TextView(ctx)
+        supTv.setText(I18n.s(ctx, "Выбор даты", "Select date"))
+        supTv.setTextSize(12.0f)
+        supTv.setTypeface(Typeface.DEFAULT_BOLD)
+        supTv.setTextColor(t.onSurfaceVariant)
+        val supLp = LinLp(VgLp.MATCH_PARENT, VgLp.WRAP_CONTENT)
+        supLp.bottomMargin = t.dp(4)
+        hdr.addView(supTv, supLp)
+
+        val hlTv = TextView(ctx)
+        hlTv.setText(DateUtils.datePickerHeadlineLoc(self.selectedKey, ru))
+        hlTv.setTextSize(22.0f)
+        hlTv.setTypeface(Typeface.DEFAULT_BOLD)
+        hlTv.setTextColor(t.onSurface)
+        hdr.addView(hlTv, LinLp(VgLp.MATCH_PARENT, VgLp.WRAP_CONTENT))
+        self.headlineTv = hlTv
+
+        card.addView(hdr, LinLp(VgLp.MATCH_PARENT, VgLp.WRAP_CONTENT))
+
+        # Divider
+        val div = View(ctx)
+        div.setBackgroundColor(t.outlineVariant)
+        card.addView(div, LinLp(VgLp.MATCH_PARENT, t.dp(1)))
+
+        # Calendar body
+        val body = LinearLayout(ctx)
+        body.setOrientation(LinearLayout.VERTICAL)
+        body.setPadding(t.dp(14), t.dp(8), t.dp(14), t.dp(10))
+
+        # Month navigation bar
+        val navRow = LinearLayout(ctx)
+        navRow.setOrientation(LinearLayout.HORIZONTAL)
+        navRow.setGravity(Gravity.CENTER_VERTICAL)
+
+        val prevBtn = FrameLayout(ctx)
+        prevBtn.setBackground(t.rippleBorderless(18.0f))
+        prevBtn.addView(Md3IconView(ctx, Md3Icon.KIND_LEFT, t.onSurface, 2.2f), FrameLp(t.dp(20), t.dp(20), Gravity.CENTER))
+        prevBtn.setOnClickListener(|v| => {
+            self.shiftMonth(-1)
+        })
+        navRow.addView(prevBtn, LinLp(t.dp(36), t.dp(36)))
+
+        val mTv = TextView(ctx)
+        mTv.setTextSize(15.0f)
+        mTv.setTypeface(Typeface.DEFAULT_BOLD)
+        mTv.setTextColor(t.onSurface)
+        mTv.setGravity(Gravity.CENTER)
+        navRow.addView(mTv, LinLp(0, VgLp.WRAP_CONTENT, 1.0f))
+        self.monthLabel = mTv
+
+        val nextBtn = FrameLayout(ctx)
+        nextBtn.setBackground(t.rippleBorderless(18.0f))
+        nextBtn.addView(Md3IconView(ctx, Md3Icon.KIND_RIGHT, t.onSurface, 2.2f), FrameLp(t.dp(20), t.dp(20), Gravity.CENTER))
+        nextBtn.setOnClickListener(|v| => {
+            self.shiftMonth(1)
+        })
+        navRow.addView(nextBtn, LinLp(t.dp(36), t.dp(36)))
+
+        body.addView(navRow, LinLp(VgLp.MATCH_PARENT, VgLp.WRAP_CONTENT))
+
+        # Weekday header row
+        val wdRow = LinearLayout(ctx)
+        wdRow.setOrientation(LinearLayout.HORIZONTAL)
+        val wdLp = LinLp(VgLp.MATCH_PARENT, VgLp.WRAP_CONTENT)
+        wdLp.topMargin = t.dp(6)
+        wdLp.bottomMargin = t.dp(2)
+        val ruDays: [String] = ["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"]
+        val enDays: [String] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+        var wi = 0
+        while wi < 7:
+            val wTv = TextView(ctx)
+            if ru:
+                wTv.setText(ruDays[wi])
+            else:
+                wTv.setText(enDays[wi])
+            wTv.setTextSize(12.0f)
+            wTv.setTypeface(Typeface.DEFAULT_BOLD)
+            var wCol = t.onSurfaceVariant
+            if wi >= 5:
+                wCol = t.primary
+            wTv.setTextColor(wCol)
+            wTv.setGravity(Gravity.CENTER)
+            wdRow.addView(wTv, LinLp(0, VgLp.WRAP_CONTENT, 1.0f))
+            wi += 1
+        body.addView(wdRow, wdLp)
+
+        val grid = LinearLayout(ctx)
+        grid.setOrientation(LinearLayout.VERTICAL)
+        body.addView(grid, LinLp(VgLp.MATCH_PARENT, VgLp.WRAP_CONTENT))
+        self.gridContainer = grid
+
+        # Bottom action buttons: Today | Cancel | OK
+        val actions = LinearLayout(ctx)
+        actions.setOrientation(LinearLayout.HORIZONTAL)
+        actions.setGravity(Gravity.CENTER_VERTICAL)
+        val actLp = LinLp(VgLp.MATCH_PARENT, VgLp.WRAP_CONTENT)
+        actLp.topMargin = t.dp(8)
+
+        val todayBtn = TextView(ctx)
+        todayBtn.setText(I18n.s(ctx, "Сегодня", "Today"))
+        todayBtn.setTextSize(13.5f)
+        todayBtn.setTypeface(Typeface.DEFAULT_BOLD)
+        todayBtn.setTextColor(t.primary)
+        todayBtn.setBackground(t.rippleRounded(0x00000000, 18.0f))
+        todayBtn.setPadding(t.dp(12), t.dp(10), t.dp(12), t.dp(10))
+        todayBtn.setOnClickListener(|v| => {
+            self.jumpToToday()
+        })
+        actions.addView(todayBtn, LinLp(VgLp.WRAP_CONTENT, VgLp.WRAP_CONTENT))
+
+        val spacer = View(ctx)
+        actions.addView(spacer, LinLp(0, t.dp(1), 1.0f))
+
+        val cancelBtn = TextView(ctx)
+        cancelBtn.setText(I18n.s(ctx, "Отмена", "Cancel"))
+        cancelBtn.setTextSize(14.0f)
+        cancelBtn.setTypeface(Typeface.DEFAULT_BOLD)
+        cancelBtn.setTextColor(t.primary)
+        cancelBtn.setBackground(t.rippleRounded(0x00000000, 20.0f))
+        cancelBtn.setPadding(t.dp(14), t.dp(10), t.dp(14), t.dp(10))
+        cancelBtn.setOnClickListener(|v| => {
+            self.host.dismiss(false, null)
+        })
+        val canLp = LinLp(VgLp.WRAP_CONTENT, VgLp.WRAP_CONTENT)
+        canLp.rightMargin = t.dp(6)
+        actions.addView(cancelBtn, canLp)
+
+        val okBtn = TextView(ctx)
+        okBtn.setText(I18n.s(ctx, "ОК", "OK"))
+        okBtn.setTextSize(14.0f)
+        okBtn.setTypeface(Typeface.DEFAULT_BOLD)
+        okBtn.setTextColor(t.onPrimary)
+        okBtn.setBackground(t.rippleRounded(t.primary, 20.0f))
+        okBtn.setPadding(t.dp(18), t.dp(10), t.dp(18), t.dp(10))
+        okBtn.setOnClickListener(|v| => {
+            self.onConfirm()
+        })
+        actions.addView(okBtn, LinLp(VgLp.WRAP_CONTENT, VgLp.WRAP_CONTENT))
+
+        body.addView(actions, actLp)
+        card.addView(body, LinLp(VgLp.MATCH_PARENT, VgLp.WRAP_CONTENT))
+
+        val screenW = ctx.getResources().getDisplayMetrics().widthPixels
+        var cardW = screenW - t.dp(36)
+        val maxW = t.dp(356)
+        if cardW > maxW:
+            cardW = maxW
+
+        self.host = Md3DialogHost(ctx, t, self.dlg, card, cardW)
+        self.render(false)
+        self.host.show()
+
+    fn shiftMonth(delta: i32) -> void:
+        var m = self.viewMonth1 + delta
+        var y = self.viewYear
+        if m < 1:
+            m = 12
+            y -= 1
+        elif m > 12:
+            m = 1
+            y += 1
+        self.viewYear = y
+        self.viewMonth1 = m
+        self.render(false)
+        Md3Anim.animateHorizontalSwap(self.monthLabel, delta, self.theme.dpf(18.0f))
+        Md3Anim.animateHorizontalSwap(self.gridContainer, delta, self.theme.dpf(26.0f))
+
+    fn jumpToToday() -> void:
+        val today = DateUtils.todayKey()
+        val prevYm = self.viewYear * 12 + self.viewMonth1
+        self.selectedKey = today
+        self.viewYear = DateUtils.parseYear(today)
+        self.viewMonth1 = DateUtils.parseMonth1(today)
+        val nextYm = self.viewYear * 12 + self.viewMonth1
+        self.render(true)
+        if nextYm != prevYm:
+            var dir = 1
+            if nextYm < prevYm:
+                dir = -1
+            Md3Anim.animateHorizontalSwap(self.monthLabel, dir, self.theme.dpf(18.0f))
+            Md3Anim.animateHorizontalSwap(self.gridContainer, dir, self.theme.dpf(26.0f))
+
+    fn render(animateSelection: bool) -> void:
+        val t = self.theme
+        val ru = I18n.isRuCtx(self.ctx)
+        val y = self.viewYear
+        val m = self.viewMonth1
+        self.headlineTv.setText(DateUtils.datePickerHeadlineLoc(self.selectedKey, ru))
+        self.monthLabel.setText(DateUtils.monthTitleLoc(y, m, ru))
+
+        val grid = self.gridContainer
+        grid.removeAllViews()
+
+        val today = DateUtils.todayKey()
+        val totalDays = DateUtils.daysInMonth(y, m)
+        val offset = DateUtils.firstWeekdayMon0(y, m)
+
+        var cellIdx = 0
+        var rowIdx = 0
+        while rowIdx < 6:
+            val dayNumStart = cellIdx - offset + 1
+            if rowIdx > 0 and dayNumStart > totalDays:
+                break
+            val row = LinearLayout(self.ctx)
+            row.setOrientation(LinearLayout.HORIZONTAL)
+            val rowLp = LinLp(VgLp.MATCH_PARENT, t.dp(36))
+            rowLp.topMargin = t.dp(2)
+
+            var colIdx = 0
+            while colIdx < 7:
+                val dayNum = cellIdx - offset + 1
+                val cellWrap = FrameLayout(self.ctx)
+                val cellLp = LinLp(0, VgLp.MATCH_PARENT, 1.0f)
+
+                if dayNum >= 1 and dayNum <= totalDays:
+                    val key = DateUtils.dateKey(y, m, dayNum)
+                    val isSel = key.equals(self.selectedKey)
+                    val isToday = key.equals(today)
+
+                    val pill = FrameLayout(self.ctx)
+                    val pillSize = t.dp(33)
+                    val pillLp = FrameLp(pillSize, pillSize, Gravity.CENTER)
+
+                    if isSel:
+                        pill.setBackground(t.rippleRounded(t.primary, 18.0f))
+                    elif isToday:
+                        pill.setBackground(t.rippleOutlined(0x00000000, 18.0f, t.dp(1), t.primary))
+                    else:
+                        pill.setBackground(t.rippleBorderless(18.0f))
+
+                    val numTv = TextView(self.ctx)
+                    numTv.setText(JString.valueOf(dayNum))
+                    numTv.setTextSize(14.0f)
+                    if isSel:
+                        numTv.setTextColor(t.onPrimary)
+                        numTv.setTypeface(Typeface.DEFAULT_BOLD)
+                    elif isToday:
+                        numTv.setTextColor(t.primary)
+                        numTv.setTypeface(Typeface.DEFAULT_BOLD)
+                    else:
+                        numTv.setTextColor(t.onSurface)
+                    pill.addView(numTv, FrameLp(VgLp.WRAP_CONTENT, VgLp.WRAP_CONTENT, Gravity.CENTER))
+
+                    pill.setOnClickListener(|v| => {
+                        self.selectedKey = key
+                        self.render(true)
+                    })
+                    if isSel and animateSelection:
+                        pill.setScaleX(0.80f)
+                        pill.setScaleY(0.80f)
+                        pill.animate().scaleX(1.0f).scaleY(1.0f).setDuration(190 as i64).setInterpolator(Md3Anim.emphasizedDecelerate()).start()
+                    cellWrap.addView(pill, pillLp)
+
+                row.addView(cellWrap, cellLp)
+                cellIdx += 1
+                colIdx += 1
+
+            grid.addView(row, rowLp)
+            rowIdx += 1
+
+    fn onConfirm() -> void:
+        self.host.dismiss(false, || => {
+            self.notifyPicked()
+        })
+
+    fn notifyPicked() -> void:
+        if self.cb != null:
+            self.cb.onDatePicked(self.selectedKey)

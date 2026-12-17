@@ -1,0 +1,96 @@
+package com.myworks.reminder
+
+import android.content.Context
+import java.util.Locale
+
+object I18n:
+    const PREFS_NAME: String = "reminder_prefs"
+    const KEY_LANG: String = "lang_mode"
+    const MODE_AUTO: String = "auto"
+    const MODE_RU: String = "ru"
+    const MODE_EN: String = "en"
+
+    static fn normalizeMode(mode: String) -> String:
+        if mode != null:
+            if mode.equalsIgnoreCase(MODE_RU):
+                return MODE_RU
+            if mode.equalsIgnoreCase(MODE_EN):
+                return MODE_EN
+        return MODE_AUTO
+
+    static fn getLangMode(ctx: Context) -> String:
+        if ctx == null:
+            return MODE_AUTO
+        val prefs = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        if prefs == null:
+            return MODE_AUTO
+        return normalizeMode(prefs.getString(KEY_LANG, MODE_AUTO))
+
+    static fn setLangMode(ctx: Context, mode: String) -> void:
+        if ctx == null:
+            return
+        val prefs = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        if prefs == null:
+            return
+        val clean = normalizeMode(mode)
+        prefs.edit().putString(KEY_LANG, clean).apply()
+
+    static fn isRu() -> bool:
+        val loc = Locale.getDefault()
+        if loc == null:
+            return true
+        val lang = loc.getLanguage()
+        if lang == null or lang.isEmpty():
+            return true
+        return lang.equalsIgnoreCase(MODE_RU)
+
+    static fn isSystemRu(ctx: Context) -> bool:
+        if ctx != null:
+            val res = ctx.getResources()
+            if res != null:
+                val cfg = res.getConfiguration()
+                if cfg != null:
+                    val list = cfg.getLocales()
+                    if list != null and !list.isEmpty():
+                        val loc = list.get(0)
+                        if loc != null:
+                            val lang = loc.getLanguage()
+                            if lang != null and !lang.isEmpty():
+                                return lang.equalsIgnoreCase(MODE_RU)
+        return isRu()
+
+    static fn isRuCtx(ctx: Context) -> bool:
+        val mode = getLangMode(ctx)
+        if mode.equals(MODE_RU):
+            return true
+        if mode.equals(MODE_EN):
+            return false
+        return isSystemRu(ctx)
+
+    static fn langBadgeText(ctx: Context) -> String:
+        if isRuCtx(ctx):
+            return "RU"
+        return "EN"
+
+    static fn s(ctx: Context, ru: String, en: String) -> String:
+        if isRuCtx(ctx):
+            return ru
+        return en
+
+    static fn sg(ru: String, en: String) -> String:
+        if isRu():
+            return ru
+        return en
+
+test "i18n mode normalization and fallback":
+    assert I18n.normalizeMode("ru").equals("ru")
+    assert I18n.normalizeMode("EN").equals("en")
+    assert I18n.normalizeMode("auto").equals("auto")
+    assert I18n.normalizeMode("fr").equals("auto")
+    assert I18n.normalizeMode(null).equals("auto")
+    val ruExpected = I18n.isRu()
+    val picked = I18n.sg("Напоминания", "Reminder")
+    if ruExpected:
+        assert picked.equals("Напоминания")
+    else:
+        assert picked.equals("Reminder")

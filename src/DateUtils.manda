@@ -67,21 +67,54 @@ object DateUtils:
         cal.set(Calendar.MILLISECOND, 0)
         return cal.getTimeInMillis()
 
-    static fn monthNameNom(month1: i32) -> String:
+    static fn monthNameNomLoc(month1: i32, ru: bool) -> String:
+        if ru:
+            return when month1:
+                1 -> "Январь"
+                2 -> "Февраль"
+                3 -> "Март"
+                4 -> "Апрель"
+                5 -> "Май"
+                6 -> "Июнь"
+                7 -> "Июль"
+                8 -> "Август"
+                9 -> "Сентябрь"
+                10 -> "Октябрь"
+                11 -> "Ноябрь"
+                12 -> "Декабрь"
+                else -> "Месяц"
         return when month1:
-            1 -> "Январь"
-            2 -> "Февраль"
-            3 -> "Март"
-            4 -> "Апрель"
-            5 -> "Май"
-            6 -> "Июнь"
-            7 -> "Июль"
-            8 -> "Август"
-            9 -> "Сентябрь"
-            10 -> "Октябрь"
-            11 -> "Ноябрь"
-            12 -> "Декабрь"
-            else -> "Месяц"
+            1 -> "January"
+            2 -> "February"
+            3 -> "March"
+            4 -> "April"
+            5 -> "May"
+            6 -> "June"
+            7 -> "July"
+            8 -> "August"
+            9 -> "September"
+            10 -> "October"
+            11 -> "November"
+            12 -> "December"
+            else -> "Month"
+
+    static fn monthNameNom(month1: i32) -> String = monthNameNomLoc(month1, I18n.isRu())
+
+    static fn monthNameShortEn(month1: i32) -> String:
+        return when month1:
+            1 -> "Jan"
+            2 -> "Feb"
+            3 -> "Mar"
+            4 -> "Apr"
+            5 -> "May"
+            6 -> "Jun"
+            7 -> "Jul"
+            8 -> "Aug"
+            9 -> "Sep"
+            10 -> "Oct"
+            11 -> "Nov"
+            12 -> "Dec"
+            else -> ""
 
     static fn monthNameGen(month1: i32) -> String:
         return when month1:
@@ -99,48 +132,132 @@ object DateUtils:
             12 -> "декабря"
             else -> ""
 
-    static fn weekdayName(dayOfWeekCal: i32) -> String:
+    static fn weekdayNameLoc(dayOfWeekCal: i32, ru: bool) -> String:
+        if ru:
+            return when dayOfWeekCal:
+                Calendar.MONDAY -> "Понедельник"
+                Calendar.TUESDAY -> "Вторник"
+                Calendar.WEDNESDAY -> "Среда"
+                Calendar.THURSDAY -> "Четверг"
+                Calendar.FRIDAY -> "Пятница"
+                Calendar.SATURDAY -> "Суббота"
+                Calendar.SUNDAY -> "Воскресенье"
+                else -> ""
         return when dayOfWeekCal:
-            Calendar.MONDAY -> "Понедельник"
-            Calendar.TUESDAY -> "Вторник"
-            Calendar.WEDNESDAY -> "Среда"
-            Calendar.THURSDAY -> "Четверг"
-            Calendar.FRIDAY -> "Пятница"
-            Calendar.SATURDAY -> "Суббота"
-            Calendar.SUNDAY -> "Воскресенье"
+            Calendar.MONDAY -> "Monday"
+            Calendar.TUESDAY -> "Tuesday"
+            Calendar.WEDNESDAY -> "Wednesday"
+            Calendar.THURSDAY -> "Thursday"
+            Calendar.FRIDAY -> "Friday"
+            Calendar.SATURDAY -> "Saturday"
+            Calendar.SUNDAY -> "Sunday"
             else -> ""
 
-    static fn monthTitle(year: i32, month1: i32) -> String = f"{monthNameNom(month1)} {year}"
+    static fn weekdayName(dayOfWeekCal: i32) -> String = weekdayNameLoc(dayOfWeekCal, I18n.isRu())
 
-    static fn dateTitle(key: String) -> String:
+    static fn monthTitleLoc(year: i32, month1: i32, ru: bool) -> String = f"{monthNameNomLoc(month1, ru)} {year}"
+
+    static fn monthTitle(year: i32, month1: i32) -> String = monthTitleLoc(year, month1, I18n.isRu())
+
+    static fn dateTitleLoc(key: String, ru: bool) -> String:
         val today = todayKey()
         if key.equals(today):
-            return "Сегодня"
+            if ru:
+                return "Сегодня"
+            return "Today"
         val tomorrow = addDaysKey(today, 1)
         if key.equals(tomorrow):
-            return "Завтра"
+            if ru:
+                return "Завтра"
+            return "Tomorrow"
         val yesterday = addDaysKey(today, -1)
         if key.equals(yesterday):
-            return "Вчера"
-        return f"{parseDay(key)} {monthNameGen(parseMonth1(key))}"
+            if ru:
+                return "Вчера"
+            return "Yesterday"
+        if ru:
+            return f"{parseDay(key)} {monthNameGen(parseMonth1(key))}"
+        return f"{monthNameShortEn(parseMonth1(key))} {parseDay(key)}"
 
-    static fn dateShortChip(key: String) -> String:
+    static fn dateTitle(key: String) -> String = dateTitleLoc(key, I18n.isRu())
+
+    static fn dateShortChipLoc(key: String, ru: bool) -> String:
         val today = todayKey()
         if key.equals(today):
-            return "Сегодня"
+            if ru:
+                return "Сегодня"
+            return "Today"
         val tomorrow = addDaysKey(today, 1)
         if key.equals(tomorrow):
-            return "Завтра"
-        return f"{pad2(parseDay(key))}.{pad2(parseMonth1(key))}.{parseYear(key)}"
+            if ru:
+                return "Завтра"
+            return "Tomorrow"
+        if ru:
+            return f"{pad2(parseDay(key))}.{pad2(parseMonth1(key))}.{parseYear(key)}"
+        return f"{monthNameShortEn(parseMonth1(key))} {parseDay(key)}, {parseYear(key)}"
 
-    static fn dateSubtitle(key: String) -> String:
+    static fn dateShortChip(key: String) -> String = dateShortChipLoc(key, I18n.isRu())
+
+    static fn dateSubtitleLoc(key: String, ru: bool) -> String:
         val cal = Calendar.getInstance()
         val y = parseYear(key)
         val m = parseMonth1(key)
         val d = parseDay(key)
         cal.set(y, m - 1, d, 12, 0, 0)
-        val wd = weekdayName(cal.get(Calendar.DAY_OF_WEEK))
-        return f"{wd}, {d} {monthNameGen(m)} {y}"
+        val wd = weekdayNameLoc(cal.get(Calendar.DAY_OF_WEEK), ru)
+        if ru:
+            return f"{wd}, {d} {monthNameGen(m)} {y}"
+        return f"{wd}, {monthNameNomLoc(m, false)} {d}, {y}"
+
+    static fn dateSubtitle(key: String) -> String = dateSubtitleLoc(key, I18n.isRu())
+
+    static fn weekdayShortLoc(dayOfWeekCal: i32, ru: bool) -> String:
+        if ru:
+            return when dayOfWeekCal:
+                Calendar.MONDAY -> "Пн"
+                Calendar.TUESDAY -> "Вт"
+                Calendar.WEDNESDAY -> "Ср"
+                Calendar.THURSDAY -> "Чт"
+                Calendar.FRIDAY -> "Пт"
+                Calendar.SATURDAY -> "Сб"
+                Calendar.SUNDAY -> "Вс"
+                else -> ""
+        return when dayOfWeekCal:
+            Calendar.MONDAY -> "Mon"
+            Calendar.TUESDAY -> "Tue"
+            Calendar.WEDNESDAY -> "Wed"
+            Calendar.THURSDAY -> "Thu"
+            Calendar.FRIDAY -> "Fri"
+            Calendar.SATURDAY -> "Sat"
+            Calendar.SUNDAY -> "Sun"
+            else -> ""
+
+    static fn monthNameShortRu(month1: i32) -> String:
+        return when month1:
+            1 -> "янв"
+            2 -> "фев"
+            3 -> "мар"
+            4 -> "апр"
+            5 -> "мая"
+            6 -> "июн"
+            7 -> "июл"
+            8 -> "авг"
+            9 -> "сен"
+            10 -> "окт"
+            11 -> "ноя"
+            12 -> "дек"
+            else -> ""
+
+    static fn datePickerHeadlineLoc(key: String, ru: bool) -> String:
+        val cal = Calendar.getInstance()
+        val y = parseYear(key)
+        val m = parseMonth1(key)
+        val d = parseDay(key)
+        cal.set(y, m - 1, d, 12, 0, 0)
+        val wd = weekdayShortLoc(cal.get(Calendar.DAY_OF_WEEK), ru)
+        if ru:
+            return f"{wd}, {d} {monthNameShortRu(m)}"
+        return f"{wd}, {monthNameShortEn(m)} {d}"
 
     static fn daysInMonth(year: i32, month1: i32) -> i32:
         val cal = Calendar.getInstance()
