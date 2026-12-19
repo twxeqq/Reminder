@@ -2,7 +2,6 @@ package com.myworks.reminder
 
 import android.app.Dialog
 import android.content.Context
-import android.graphics.Typeface
 import android.view: Gravity, View, ViewGroup$LayoutParams as VgLp
 import android.widget: FrameLayout, FrameLayout$LayoutParams as FrameLp, LinearLayout, LinearLayout$LayoutParams as LinLp, TextView
 
@@ -51,7 +50,7 @@ class LanguageSheet:
         val titleTv = TextView(ctx)
         titleTv.setText(I18n.s(ctx, "Язык приложения", "App language"))
         titleTv.setTextSize(20.0f)
-        titleTv.setTypeface(Typeface.DEFAULT_BOLD)
+        titleTv.setTypeface(t.fontBold)
         titleTv.setTextColor(t.onSurface)
         val tLp = LinLp(VgLp.MATCH_PARENT, VgLp.WRAP_CONTENT)
         tLp.bottomMargin = t.dp(14)
@@ -116,7 +115,7 @@ class LanguageSheet:
         val titleTv = TextView(self.ctx)
         titleTv.setText(title)
         titleTv.setTextSize(16.0f)
-        titleTv.setTypeface(Typeface.DEFAULT_BOLD)
+        titleTv.setTypeface(t.fontBold)
         if selected:
             titleTv.setTextColor(t.onSecondaryContainer)
         else:
@@ -126,6 +125,7 @@ class LanguageSheet:
         val subTv = TextView(self.ctx)
         subTv.setText(subtitle)
         subTv.setTextSize(12.5f)
+        subTv.setTypeface(t.fontRegular)
         if selected:
             subTv.setTextColor(t.onSecondaryContainer)
         else:

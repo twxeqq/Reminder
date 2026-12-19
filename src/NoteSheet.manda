@@ -3,7 +3,6 @@ package com.myworks.reminder
 import android.R as AndroidR
 import android.app.Dialog
 import android.content.Context
-import android.graphics.Typeface
 import android.graphics.drawable.ColorDrawable
 import android.text.InputType
 import android.view: Gravity, View, ViewGroup$LayoutParams as VgLp, Window, WindowManager$LayoutParams as WmLp
@@ -105,12 +104,19 @@ class NoteSheet implements Md3DatePickerCallback, Md3TimePickerCallback:
             win.setGravity(Gravity.BOTTOM)
             win.setLayout(VgLp.MATCH_PARENT, VgLp.WRAP_CONTENT)
             win.setWindowAnimations(AndroidR.style.Animation_InputMethod)
-            win.setSoftInputMode((WmLp.SOFT_INPUT_ADJUST_RESIZE | WmLp.SOFT_INPUT_STATE_VISIBLE))
+            win.setSoftInputMode(WmLp.SOFT_INPUT_ADJUST_RESIZE)
         self.dlg.setOnCancelListener(|d| => {
             Md3Anim.hideKeyboard(self.ctx, self.edit)
         })
         self.dlg.show()
-        self.edit.requestFocus()
+        if self.existing == null:
+            self.edit.postDelayed(|| => {
+                self.showKeyboardIfFocused()
+            }, 180 as i64)
+
+    fn showKeyboardIfFocused() -> void:
+        if self.dlg.isShowing() and self.edit.hasWindowFocus():
+            Md3Anim.showKeyboard(self.ctx, self.edit)
 
     fn lpBottom(heightDp: i32, bottomDp: i32) -> LinLp:
         val lp = LinLp(VgLp.MATCH_PARENT, self.theme.dp(heightDp))
@@ -142,7 +148,7 @@ class NoteSheet implements Md3DatePickerCallback, Md3TimePickerCallback:
             titleStr = I18n.s(self.ctx, "Редактировать дело", "Edit reminder")
         titleTv.setText(titleStr)
         titleTv.setTextSize(20.0f)
-        titleTv.setTypeface(Typeface.DEFAULT_BOLD)
+        titleTv.setTypeface(t.fontBold)
         titleTv.setTextColor(t.onSurface)
         header.addView(titleTv, LinLp(0, VgLp.WRAP_CONTENT, 1.0f))
 
@@ -161,7 +167,7 @@ class NoteSheet implements Md3DatePickerCallback, Md3TimePickerCallback:
         val wrap = FrameLayout(self.ctx)
         wrap.setBackground(t.roundedStroke(t.surfaceLow, 16.0f, t.dp(1), t.outline))
         val ph = t.dp(14)
-        val pv = t.dp(10)
+        val pv = t.dp(12)
         wrap.setPadding(ph, pv, ph, pv)
 
         val ed = EditText(self.ctx)
@@ -170,6 +176,8 @@ class NoteSheet implements Md3DatePickerCallback, Md3TimePickerCallback:
         ed.setHintTextColor(t.onSurfaceVariant)
         ed.setTextColor(t.onSurface)
         ed.setTextSize(16.0f)
+        ed.setTypeface(t.fontRegular)
+        ed.setIncludeFontPadding(false)
         ed.setInputType((InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES | InputType.TYPE_TEXT_FLAG_MULTI_LINE))
         ed.setMinLines(2)
         ed.setMaxLines(4)
@@ -216,7 +224,7 @@ class NoteSheet implements Md3DatePickerCallback, Md3TimePickerCallback:
         val tv = TextView(self.ctx)
         tv.setText(text)
         tv.setTextSize(14.0f)
-        tv.setTypeface(Typeface.DEFAULT_BOLD)
+        tv.setTypeface(t.fontBold)
         tv.setTextColor(t.onSecondaryContainer)
         val lp = LinLp(VgLp.WRAP_CONTENT, VgLp.WRAP_CONTENT)
         lp.leftMargin = t.dp(8)
@@ -245,6 +253,7 @@ class NoteSheet implements Md3DatePickerCallback, Md3TimePickerCallback:
             else:
                 chip.setText(enLabels[idx])
             chip.setTextSize(13.0f)
+            chip.setTypeface(t.fontRegular)
             chip.setTextColor(t.onSurfaceVariant)
             chip.setBackground(t.rippleOutlined(0x00000000, 10.0f, t.dp(1), t.outlineVariant))
             chip.setPadding(t.dp(12), t.dp(7), t.dp(12), t.dp(7))
@@ -270,7 +279,7 @@ class NoteSheet implements Md3DatePickerCallback, Md3TimePickerCallback:
         val cancelBtn = TextView(self.ctx)
         cancelBtn.setText(I18n.s(self.ctx, "Отмена", "Cancel"))
         cancelBtn.setTextSize(14.0f)
-        cancelBtn.setTypeface(Typeface.DEFAULT_BOLD)
+        cancelBtn.setTypeface(t.fontBold)
         cancelBtn.setTextColor(t.primary)
         cancelBtn.setBackground(t.rippleRounded(0x00000000, 20.0f))
         cancelBtn.setPadding(t.dp(18), t.dp(12), t.dp(18), t.dp(12))
@@ -285,7 +294,7 @@ class NoteSheet implements Md3DatePickerCallback, Md3TimePickerCallback:
         val saveBtn = TextView(self.ctx)
         saveBtn.setText(I18n.s(self.ctx, "Сохранить", "Save"))
         saveBtn.setTextSize(14.0f)
-        saveBtn.setTypeface(Typeface.DEFAULT_BOLD)
+        saveBtn.setTypeface(t.fontBold)
         saveBtn.setTextColor(t.onPrimary)
         saveBtn.setBackground(t.rippleRounded(t.primary, 20.0f))
         saveBtn.setPadding(t.dp(22), t.dp(12), t.dp(22), t.dp(12))

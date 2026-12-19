@@ -1,7 +1,6 @@
 package com.myworks.reminder
 
 import android.content.Context
-import android.graphics.Typeface
 import android.view: Gravity, View, ViewGroup$LayoutParams as VgLp
 import android.widget: FrameLayout, FrameLayout$LayoutParams as FrameLp, LinearLayout, LinearLayout$LayoutParams as LinLp, TextView
 import java.lang.String as JString
@@ -55,7 +54,7 @@ class CalendarPanel:
 
         val title = TextView(ctx)
         title.setTextSize(17.0f)
-        title.setTypeface(Typeface.DEFAULT_BOLD)
+        title.setTypeface(t.fontBold)
         title.setTextColor(t.onSurface)
         title.setGravity(Gravity.CENTER)
         val titleLp = LinLp(0, VgLp.WRAP_CONTENT, 1.0f)
@@ -83,7 +82,7 @@ class CalendarPanel:
         while wi < 7:
             val tv = TextView(ctx)
             tv.setTextSize(12.0f)
-            tv.setTypeface(Typeface.DEFAULT_BOLD)
+            tv.setTypeface(t.fontBold)
             var wdCol = t.onSurfaceVariant
             if wi >= 5:
                 wdCol = t.primary
@@ -208,12 +207,13 @@ class CalendarPanel:
                     numTv.setTextSize(14.0f)
                     if isSel:
                         numTv.setTextColor(t.onPrimary)
-                        numTv.setTypeface(Typeface.DEFAULT_BOLD)
+                        numTv.setTypeface(t.fontBold)
                     elif isToday:
                         numTv.setTextColor(t.primary)
-                        numTv.setTypeface(Typeface.DEFAULT_BOLD)
+                        numTv.setTypeface(t.fontBold)
                     else:
                         numTv.setTextColor(t.onSurface)
+                        numTv.setTypeface(t.fontRegular)
                     val numLp = FrameLp(VgLp.WRAP_CONTENT, VgLp.WRAP_CONTENT, Gravity.CENTER)
                     pill.addView(numTv, numLp)
 

@@ -1,17 +1,16 @@
-project "Reminder" version="1.0.0" {
+project "Reminder" version="1.2.7" {
     sources "src"
     stubs "stubs/android.mstub" "stubs/java-core.mstub"
     contracts "guard"
 
-    app "com.myworks.reminder" {
+    app "com.myworks.reminder" version-code=14 version-name="1.2.7" {
         label "Напоминания"
-        version-code 1
-        version-name "1.0.0"
         min-sdk 28
         target-sdk 36
         icon "res/drawable/ic_launcher.png"
         theme "0x010302e3"
         res "res"
+        assets "assets"
         output "dist/reminder.apk"
     }
 }

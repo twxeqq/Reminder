@@ -3,7 +3,7 @@ package com.myworks.reminder
 import android.R as AndroidR
 import android.content.Context
 import android.content.res: ColorStateList, Configuration
-import android.graphics: Canvas, Paint, Paint$Cap as PaintCap, Paint$Join as PaintJoin, Paint$Style as PaintStyle, Path
+import android.graphics: Canvas, Paint, Paint$Cap as PaintCap, Paint$Join as PaintJoin, Paint$Style as PaintStyle, Path, Typeface
 import android.graphics.drawable: Drawable, GradientDrawable, RippleDrawable
 import android.os.Build$VERSION as BuildVersion
 import android.view.View
@@ -32,6 +32,8 @@ class Md3Theme:
     onErrorContainer: i32 = 0xFF410E0B
     rippleColor: i32 = 0x226750A4
     density: f32 = 1.0f
+    fontRegular: Typeface = Typeface.DEFAULT
+    fontBold: Typeface = Typeface.DEFAULT_BOLD
 
     init(ctx: Context):
         val res = ctx.getResources()
@@ -49,6 +51,19 @@ class Md3Theme:
         else:
             self.loadFallback()
         self.rippleColor = withAlpha(self.primary, 36)
+        self.loadFonts(ctx)
+
+    fn loadFonts(ctx: Context) -> void:
+        try:
+            val am = ctx.getAssets()
+            val reg = Typeface.createFromAsset(am, "fonts/google_sans_regular.ttf")
+            if reg != null:
+                self.fontRegular = reg
+            val bld = Typeface.createFromAsset(am, "fonts/google_sans_bold.ttf")
+            if bld != null:
+                self.fontBold = bld
+        catch e:
+            return
 
     fn safeLoadApi31(ctx: Context) -> void:
         try:
@@ -231,6 +246,8 @@ object Md3Icon:
     const KIND_TRASH: i32 = 8
     const KIND_CLOCK: i32 = 9
     const KIND_KEYBOARD: i32 = 10
+    const KIND_BACKSPACE: i32 = 11
+    const KIND_NOTE: i32 = 12
 
 class Md3IconView extends View:
     kind: i32 = 1
@@ -434,6 +451,32 @@ class Md3IconView extends View:
             path.lineTo(ox + s * 0.66f, oy + s * 0.78f)
             path.lineTo(ox + s * 0.70f, oy + s * 0.30f)
             canvas.drawPath(path, p)
+        elif k == Md3Icon.KIND_BACKSPACE:
+            val path = self.path
+            path.reset()
+            path.moveTo(ox + s * 0.34f, oy + s * 0.24f)
+            path.lineTo(ox + s * 0.84f, oy + s * 0.24f)
+            path.lineTo(ox + s * 0.84f, oy + s * 0.76f)
+            path.lineTo(ox + s * 0.34f, oy + s * 0.76f)
+            path.lineTo(ox + s * 0.14f, oy + s * 0.50f)
+            path.close()
+            canvas.drawPath(path, p)
+            canvas.drawLine(ox + s * 0.48f, oy + s * 0.40f, ox + s * 0.68f, oy + s * 0.60f, p)
+            canvas.drawLine(ox + s * 0.68f, oy + s * 0.40f, ox + s * 0.48f, oy + s * 0.60f, p)
+        elif k == Md3Icon.KIND_NOTE:
+            val path = self.path
+            path.reset()
+            path.moveTo(ox + s * 0.22f, oy + s * 0.18f)
+            path.lineTo(ox + s * 0.60f, oy + s * 0.18f)
+            path.lineTo(ox + s * 0.78f, oy + s * 0.36f)
+            path.lineTo(ox + s * 0.78f, oy + s * 0.82f)
+            path.lineTo(ox + s * 0.22f, oy + s * 0.82f)
+            path.close()
+            canvas.drawPath(path, p)
+            canvas.drawLine(ox + s * 0.60f, oy + s * 0.18f, ox + s * 0.60f, oy + s * 0.36f, p)
+            canvas.drawLine(ox + s * 0.60f, oy + s * 0.36f, ox + s * 0.78f, oy + s * 0.36f, p)
+            canvas.drawLine(ox + s * 0.34f, oy + s * 0.52f, ox + s * 0.66f, oy + s * 0.52f, p)
+            canvas.drawLine(ox + s * 0.34f, oy + s * 0.66f, ox + s * 0.56f, oy + s * 0.66f, p)
         elif k == Md3Icon.KIND_KEYBOARD:
             val l = ox + s * 0.14f
             val t = oy + s * 0.28f

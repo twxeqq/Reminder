@@ -26,9 +26,21 @@ class NoteItem:
         self.stage = stage
         self.doneAtMs = doneAtMs
 
+class PlainNoteItem:
+    id: i64 = 0
+    title: String = ""
+    body: String = ""
+    updatedAtMs: i64 = 0
+
+    init(id: i64, title: String, body: String, updatedAtMs: i64):
+        self.id = id
+        self.title = title
+        self.body = body
+        self.updatedAtMs = updatedAtMs
+
 class NotesDbHelper extends SQLiteOpenHelper:
     static const DB_NAME: String = "daily_notes.db"
-    static const DB_VERSION: i32 = 2
+    static const DB_VERSION: i32 = 3
 
     init(ctx: Context):
         super(ctx, DB_NAME, null, DB_VERSION)
@@ -36,11 +48,19 @@ class NotesDbHelper extends SQLiteOpenHelper:
     override fn onCreate(db: SQLiteDatabase) -> void:
         db.execSQL("CREATE TABLE IF NOT EXISTS notes (id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL, date_key TEXT NOT NULL, time_minutes INTEGER NOT NULL, trigger_at_ms INTEGER NOT NULL, done INTEGER NOT NULL DEFAULT 0, stage INTEGER NOT NULL DEFAULT 0, done_at_ms INTEGER NOT NULL DEFAULT 0)")
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_notes_date ON notes(date_key, time_minutes)")
+        db.execSQL("CREATE TABLE IF NOT EXISTS plain_notes (id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL DEFAULT '', body TEXT NOT NULL DEFAULT '', updated_at_ms INTEGER NOT NULL DEFAULT 0)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_plain_notes_updated ON plain_notes(updated_at_ms DESC, id DESC)")
 
     override fn onUpgrade(db: SQLiteDatabase, oldVersion: i32, newVersion: i32) -> void:
         if oldVersion < 2:
             try:
                 db.execSQL("ALTER TABLE notes ADD COLUMN done_at_ms INTEGER NOT NULL DEFAULT 0")
+            catch e:
+                val _ignored = 0
+        if oldVersion < 3:
+            try:
+                db.execSQL("CREATE TABLE IF NOT EXISTS plain_notes (id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL DEFAULT '', body TEXT NOT NULL DEFAULT '', updated_at_ms INTEGER NOT NULL DEFAULT 0)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS idx_plain_notes_updated ON plain_notes(updated_at_ms DESC, id DESC)")
             catch e:
                 return
 
@@ -163,6 +183,23 @@ class NotesStore:
             out.add(c.getString(0))
         return out
 
+    static fn isInDateRange(dateKey: String, startKey: String, endKey: String) -> bool:
+        if dateKey == null or startKey == null or endKey == null:
+            return false
+        if dateKey.length() != 10 or startKey.length() != 10 or endKey.length() != 10:
+            return false
+        return dateKey.compareTo(startKey) >= 0 and dateKey.compareTo(endKey) <= 0
+
+    fn getUpcomingWidgetNotes(todayKey: String, endKey: String) -> ArrayList:
+        val out = ArrayList()
+        val db = self.helper.getReadableDatabase()
+        val args: [String] = [todayKey, endKey]
+        val c = db.rawQuery("SELECT id, title, date_key, time_minutes, trigger_at_ms, done, stage, done_at_ms FROM notes WHERE done = 0 AND date_key >= ? AND date_key <= ? ORDER BY date_key ASC, time_minutes ASC, id ASC", args)
+        defer c.close()
+        while c.moveToNext():
+            out.add(readRow(c))
+        return out
+
     fn getPendingNotes() -> ArrayList:
         val out = ArrayList()
         val db = self.helper.getReadableDatabase()
@@ -208,3 +245,85 @@ class NotesStore:
                 if doneAt > 0:
                     earliest = minPositive(earliest, doneAt + DONE_EXPIRE_MS)
         return earliest
+
+    static fn readPlainRow(c: Cursor) -> PlainNoteItem:
+        val id = c.getLong(0)
+        var title = c.getString(1)
+        if title == null:
+            title = ""
+        var body = c.getString(2)
+        if body == null:
+            body = ""
+        val updatedAt = c.getLong(3)
+        return PlainNoteItem(id, title, body, updatedAt)
+
+    static fn isShortPlainNote(title: String, body: String) -> bool:
+        var t = ""
+        if title != null:
+            t = title.trim()
+        var b = ""
+        if body != null:
+            b = body.trim()
+        if t.length() > 18:
+            return false
+        if t.indexOf('\n') >= 0:
+            return false
+        val bLen = b.length()
+        if bLen > 42:
+            return false
+        var newlines = 0
+        var i = 0
+        while i < bLen:
+            if b.charAt(i) == '\n':
+                newlines += 1
+                if newlines > 1:
+                    return false
+            i += 1
+        return true
+
+    fn insertPlainNote(title: String, body: String, updatedAtMs: i64) -> i64:
+        val db = self.helper.getWritableDatabase()
+        val cv = ContentValues()
+        cv.put("title", title)
+        cv.put("body", body)
+        cv.put("updated_at_ms", JLong.valueOf(updatedAtMs))
+        return db.insert("plain_notes", null, cv)
+
+    fn updatePlainNote(id: i64, title: String, body: String, updatedAtMs: i64) -> void:
+        val db = self.helper.getWritableDatabase()
+        val cv = ContentValues()
+        cv.put("title", title)
+        cv.put("body", body)
+        cv.put("updated_at_ms", JLong.valueOf(updatedAtMs))
+        val args: [String] = [JLong.toString(id)]
+        db.update("plain_notes", cv, "id = ?", args)
+
+    fn deletePlainNote(id: i64) -> void:
+        val db = self.helper.getWritableDatabase()
+        val args: [String] = [JLong.toString(id)]
+        db.delete("plain_notes", "id = ?", args)
+
+    fn getAllPlainNotes() -> ArrayList:
+        val out = ArrayList()
+        val db = self.helper.getReadableDatabase()
+        val c = db.rawQuery("SELECT id, title, body, updated_at_ms FROM plain_notes ORDER BY updated_at_ms DESC, id DESC", null)
+        defer c.close()
+        while c.moveToNext():
+            out.add(readPlainRow(c))
+        return out
+
+test "plain note short pairing threshold":
+    assert NotesStore.isShortPlainNote("", "Купить хлеб") == true
+    assert NotesStore.isShortPlainNote("Пин", "4815") == true
+    assert NotesStore.isShortPlainNote("Список", "Молоко\nХлеб") == true
+    assert NotesStore.isShortPlainNote("Список", "Раз\nДва\nТри") == false
+    assert NotesStore.isShortPlainNote("Очень длинный заголовок заметки", "Ок") == false
+    assert NotesStore.isShortPlainNote("", "Это уже достаточно длинная заметка, чтобы не сжимать её в половину экрана") == false
+
+test "widget 7-day rolling range check":
+    assert NotesStore.isInDateRange("2026-12-19", "2026-12-19", "2026-12-26") == true
+    assert NotesStore.isInDateRange("2026-12-26", "2026-12-19", "2026-12-26") == true
+    assert NotesStore.isInDateRange("2026-12-27", "2026-12-19", "2026-12-26") == false
+    assert NotesStore.isInDateRange("2026-12-18", "2026-12-19", "2026-12-26") == false
+    assert NotesStore.isInDateRange("2027-01-02", "2026-12-28", "2027-01-04") == true
+    assert NotesStore.isInDateRange("", "2026-12-19", "2026-12-26") == false

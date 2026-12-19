@@ -2,12 +2,11 @@ package com.myworks.reminder
 
 import android.animation.ValueAnimator
 import android.content.Context
-import android.graphics: Canvas, Paint, Paint$Align as PaintAlign, Paint$Style as PaintStyle, Typeface
+import android.graphics: Canvas, Paint, Paint$Align as PaintAlign, Paint$Style as PaintStyle
 import android.graphics.drawable.GradientDrawable
-import android.text.InputType
 import android.view: Gravity, MotionEvent, View, ViewGroup$LayoutParams as VgLp
-import android.widget: EditText, FrameLayout, FrameLayout$LayoutParams as FrameLp, LinearLayout, LinearLayout$LayoutParams as LinLp, TextView
-import java.lang: Math
+import android.widget: FrameLayout, FrameLayout$LayoutParams as FrameLp, LinearLayout, LinearLayout$LayoutParams as LinLp, TextView
+import java.lang: Math, String as JString
 
 interface Md3TimePickerCallback:
     fn onTimePicked(hour: i32, minute: i32) -> void
@@ -125,9 +124,9 @@ class ClockDialView extends View:
         p.setColor(color)
         p.setTextSize(sizeSp * self.theme.density)
         if bold:
-            p.setTypeface(Typeface.DEFAULT_BOLD)
+            p.setTypeface(self.theme.fontBold)
         else:
-            p.setTypeface(Typeface.DEFAULT)
+            p.setTypeface(self.theme.fontRegular)
         val baselineY = y - (p.ascent() + p.descent()) * 0.5f
         canvas.drawText(text, x, baselineY, p)
 
@@ -309,7 +308,7 @@ class ClockDialView extends View:
             self.listener.onDialChanged(self.hour, self.minute, released)
         return true
 
-class Md3TimePicker implements ClockDialListener:
+class Md3TimePicker implements ClockDialListener, Md3NumpadListener:
     ctx: Context
     theme: Md3Theme
     dlg: Md3AnimatedDialog
@@ -333,10 +332,10 @@ class Md3TimePicker implements ClockDialListener:
 
     clockWrap: FrameLayout = null
     dialView: ClockDialView = null
-    inputWrap: LinearLayout = null
-    hourInput: EditText = null
-    minInput: EditText = null
+    numpadWrap: LinearLayout = null
     toggleIcon: Md3IconView = null
+    padBuf: String = ""
+    modeToken: i32 = 0
 
     init(ctx: Context, theme: Md3Theme, initialHour: i32, initialMinute: i32, cb: Md3TimePickerCallback):
         self.ctx = ctx
@@ -393,7 +392,7 @@ class Md3TimePicker implements ClockDialListener:
         val title = TextView(ctx)
         title.setText(I18n.s(ctx, "Выбор времени", "Select time"))
         title.setTextSize(12.5f)
-        title.setTypeface(Typeface.DEFAULT_BOLD)
+        title.setTypeface(t.fontBold)
         title.setTextColor(t.onSurfaceVariant)
         val titleLp = LinLp(VgLp.MATCH_PARENT, VgLp.WRAP_CONTENT)
         titleLp.bottomMargin = t.dp(10)
@@ -418,9 +417,10 @@ class Md3TimePicker implements ClockDialListener:
         val colonTv = TextView(ctx)
         colonTv.setText(":")
         colonTv.setTextSize(32.0f)
-        colonTv.setTypeface(Typeface.DEFAULT_BOLD)
+        colonTv.setTypeface(t.fontBold)
         colonTv.setTextColor(t.onSurface)
         colonTv.setGravity(Gravity.CENTER)
+        colonTv.setIncludeFontPadding(false)
         displayRow.addView(colonTv, LinLp(t.dp(22), t.dp(64)))
 
         val mBg = t.rounded(t.surfaceHighest, 16.0f)
@@ -434,46 +434,29 @@ class Md3TimePicker implements ClockDialListener:
         self.minBox = mBox
         self.displayRow = displayRow
 
-        # Keyboard input row (hidden initially)
-        val inRow = LinearLayout(ctx)
-        inRow.setOrientation(LinearLayout.HORIZONTAL)
-        inRow.setGravity(Gravity.CENTER)
-        inRow.setVisibility(View.GONE)
+        val drLp = LinLp(VgLp.MATCH_PARENT, VgLp.WRAP_CONTENT)
+        drLp.bottomMargin = t.dp(12)
+        card.addView(displayRow, drLp)
 
-        val hInCol = self.makeInputCol(DateUtils.pad2(self.hour), I18n.s(ctx, "Часы", "Hour"), true)
-        inRow.addView(hInCol, LinLp(0, VgLp.WRAP_CONTENT, 1.0f))
+        # Shared fixed-height area so toggling clock <-> numpad never resizes the dialog
+        val dialSize = t.dp(216)
+        val modeArea = FrameLayout(ctx)
 
-        val inColon = TextView(ctx)
-        inColon.setText(":")
-        inColon.setTextSize(32.0f)
-        inColon.setTypeface(Typeface.DEFAULT_BOLD)
-        inColon.setTextColor(t.onSurface)
-        inColon.setGravity(Gravity.CENTER)
-        val icLp = LinLp(t.dp(22), t.dp(64))
-        icLp.gravity = Gravity.TOP
-        inRow.addView(inColon, icLp)
-
-        val mInCol = self.makeInputCol(DateUtils.pad2(self.minute), I18n.s(ctx, "Минуты", "Minute"), false)
-        inRow.addView(mInCol, LinLp(0, VgLp.WRAP_CONTENT, 1.0f))
-        self.inputWrap = inRow
-
-        val topArea = FrameLayout(ctx)
-        topArea.addView(displayRow, FrameLp(VgLp.MATCH_PARENT, VgLp.WRAP_CONTENT))
-        topArea.addView(inRow, FrameLp(VgLp.MATCH_PARENT, VgLp.WRAP_CONTENT))
-        val topLp = LinLp(VgLp.MATCH_PARENT, VgLp.WRAP_CONTENT)
-        topLp.bottomMargin = t.dp(12)
-        card.addView(topArea, topLp)
-
-        # Clock dial container (216dp keeps dialog comfortably above an open keyboard)
         val cWrap = FrameLayout(ctx)
         val dial = ClockDialView(ctx, t, self.hour, self.minute, self)
-        val dialSize = t.dp(216)
         cWrap.addView(dial, FrameLp(dialSize, dialSize, Gravity.CENTER))
-        val cwLp = LinLp(VgLp.MATCH_PARENT, VgLp.WRAP_CONTENT)
-        cwLp.bottomMargin = t.dp(12)
-        card.addView(cWrap, cwLp)
+        modeArea.addView(cWrap, FrameLp(VgLp.MATCH_PARENT, dialSize, Gravity.CENTER))
         self.clockWrap = cWrap
         self.dialView = dial
+
+        val npWrap = Md3Numpad.build(ctx, t, 49, 6, "00", self)
+        npWrap.setVisibility(View.GONE)
+        modeArea.addView(npWrap, FrameLp(VgLp.MATCH_PARENT, VgLp.WRAP_CONTENT, Gravity.CENTER))
+        self.numpadWrap = npWrap
+
+        val maLp = LinLp(VgLp.MATCH_PARENT, dialSize)
+        maLp.bottomMargin = t.dp(12)
+        card.addView(modeArea, maLp)
 
         # Bottom action row: keyboard/clock toggle + Cancel / OK
         val actions = LinearLayout(ctx)
@@ -496,12 +479,12 @@ class Md3TimePicker implements ClockDialListener:
         val cancelBtn = TextView(ctx)
         cancelBtn.setText(I18n.s(ctx, "Отмена", "Cancel"))
         cancelBtn.setTextSize(14.0f)
-        cancelBtn.setTypeface(Typeface.DEFAULT_BOLD)
+        cancelBtn.setTypeface(t.fontBold)
         cancelBtn.setTextColor(t.primary)
         cancelBtn.setBackground(t.rippleRounded(0x00000000, 20.0f))
         cancelBtn.setPadding(t.dp(16), t.dp(10), t.dp(16), t.dp(10))
         cancelBtn.setOnClickListener(|v| => {
-            self.host.dismiss(self.isInputMode, null)
+            self.host.dismiss(null)
         })
         val cLp = LinLp(VgLp.WRAP_CONTENT, VgLp.WRAP_CONTENT)
         cLp.rightMargin = t.dp(6)
@@ -510,7 +493,7 @@ class Md3TimePicker implements ClockDialListener:
         val okBtn = TextView(ctx)
         okBtn.setText(I18n.s(ctx, "ОК", "OK"))
         okBtn.setTextSize(14.0f)
-        okBtn.setTypeface(Typeface.DEFAULT_BOLD)
+        okBtn.setTypeface(t.fontBold)
         okBtn.setTextColor(t.onPrimary)
         okBtn.setBackground(t.rippleRounded(t.primary, 20.0f))
         okBtn.setPadding(t.dp(20), t.dp(10), t.dp(20), t.dp(10))
@@ -535,46 +518,83 @@ class Md3TimePicker implements ClockDialListener:
         val tv = TextView(self.ctx)
         tv.setText(text)
         tv.setTextSize(34.0f)
-        tv.setTypeface(Typeface.DEFAULT_BOLD)
+        tv.setTypeface(self.theme.fontBold)
         tv.setGravity(Gravity.CENTER)
+        tv.setIncludeFontPadding(false)
         return tv
 
-    fn makeInputCol(initialText: String, labelText: String, isHour: bool) -> LinearLayout:
-        val t = self.theme
-        val col = LinearLayout(self.ctx)
-        col.setOrientation(LinearLayout.VERTICAL)
-
-        val ed = EditText(self.ctx)
-        ed.setText(initialText)
-        ed.setTextSize(32.0f)
-        ed.setTypeface(Typeface.DEFAULT_BOLD)
-        ed.setTextColor(t.onSurface)
-        ed.setGravity(Gravity.CENTER)
-        ed.setInputType(InputType.TYPE_CLASS_NUMBER)
-        ed.setSingleLine(true)
-        ed.setBackground(t.roundedStroke(t.surfaceLow, 16.0f, t.dp(2), t.primary))
-        ed.setPadding(t.dp(8), t.dp(8), t.dp(8), t.dp(8))
-        col.addView(ed, LinLp(VgLp.MATCH_PARENT, t.dp(64)))
-
-        val lbl = TextView(self.ctx)
-        lbl.setText(labelText)
-        lbl.setTextSize(12.0f)
-        lbl.setTextColor(t.onSurfaceVariant)
-        val lLp = LinLp(VgLp.WRAP_CONTENT, VgLp.WRAP_CONTENT)
-        lLp.topMargin = t.dp(6)
-        col.addView(lbl, lLp)
-
-        if isHour:
-            self.hourInput = ed
+    override fn onDigit(d: i32) -> void:
+        if d < 0 or d > 9:
+            return
+        if self.mode == 0:
+            if self.padBuf.length() == 0:
+                if d >= 3:
+                    self.hour = d
+                    self.padBuf = ""
+                    self.setMode(1)
+                else:
+                    self.padBuf = JString.valueOf(d)
+                    self.hour = d
+                    self.refreshBoxLabels()
+            else:
+                val first = parseSafe(self.padBuf, 0)
+                self.hour = clampHour(first * 10 + d)
+                self.padBuf = ""
+                self.setMode(1)
         else:
-            self.minInput = ed
-        return col
+            if self.padBuf.length() == 0:
+                if d >= 6:
+                    self.minute = d
+                    self.padBuf = ""
+                else:
+                    self.padBuf = JString.valueOf(d)
+                    self.minute = d
+            else:
+                val first = parseSafe(self.padBuf, 0)
+                self.minute = clampMinute(first * 10 + d)
+                self.padBuf = ""
+            self.refreshBoxLabels()
+
+    override fn onAuxKey() -> void:
+        self.padBuf = ""
+        if self.mode == 0:
+            self.hour = 0
+            self.setMode(1)
+        else:
+            self.minute = 0
+            self.refreshBoxLabels()
+
+    override fn onBackspace() -> void:
+        if self.padBuf.length() > 0:
+            self.padBuf = ""
+            if self.mode == 0:
+                self.hour = 0
+            else:
+                self.minute = 0
+            self.refreshBoxLabels()
+        elif self.mode == 1:
+            self.setMode(0)
+        else:
+            self.hour = 0
+            self.refreshBoxLabels()
+
+    fn refreshBoxLabels() -> void:
+        if self.mode == 0 and self.isInputMode and self.padBuf.length() == 1:
+            self.hourBox.setText(self.padBuf + "_")
+        else:
+            self.hourBox.setText(DateUtils.pad2(self.hour))
+        if self.mode == 1 and self.isInputMode and self.padBuf.length() == 1:
+            self.minBox.setText(self.padBuf + "_")
+        else:
+            self.minBox.setText(DateUtils.pad2(self.minute))
 
     fn setMode(nextMode: i32) -> void:
+        self.padBuf = ""
         if nextMode == self.mode:
+            self.refreshBoxLabels()
             return
         self.mode = nextMode
-        self.syncDisplayUi(true)
+        self.syncDisplayUi(!self.isInputMode)
         self.pulseActiveBox(nextMode)
 
     fn pulseActiveBox(activeMode: i32) -> void:
@@ -601,8 +621,7 @@ class Md3TimePicker implements ClockDialListener:
             self.minBox.setTextColor(Md3Anim.lerpColor(t.onSurface, t.onPrimaryContainer, blend))
 
     fn syncDisplayUi(animateDial: bool) -> void:
-        self.hourBox.setText(DateUtils.pad2(self.hour))
-        self.minBox.setText(DateUtils.pad2(self.minute))
+        self.refreshBoxLabels()
 
         val targetBlend = self.mode as f32
         if !animateDial:
@@ -630,58 +649,64 @@ class Md3TimePicker implements ClockDialListener:
             self.dialView.setState(self.mode, self.hour, self.minute, animateDial)
 
     fn toggleInputMode() -> void:
+        self.modeToken = self.modeToken + 1
+        val token = self.modeToken
         val decel = Md3Anim.emphasizedDecelerate()
+        val accel = Md3Anim.emphasizedAccelerate()
 
+        self.padBuf = ""
         self.toggleIcon.animate().cancel()
         self.toggleIcon.setScaleX(0.75f)
         self.toggleIcon.setScaleY(0.75f)
         self.toggleIcon.animate().scaleX(1.0f).scaleY(1.0f).setDuration(220 as i64).setInterpolator(decel).start()
 
-        self.displayRow.animate().cancel()
         self.clockWrap.animate().cancel()
-        self.inputWrap.animate().cancel()
+        self.numpadWrap.animate().cancel()
 
         if !self.isInputMode:
             self.isInputMode = true
-            self.host.hideImeOnCancel = true
-            self.hourInput.setText(DateUtils.pad2(self.hour))
-            self.minInput.setText(DateUtils.pad2(self.minute))
-            self.hourInput.setSelection(self.hourInput.getText().length())
             self.titleTv.setText(I18n.s(self.ctx, "Ввод времени", "Enter time"))
             self.toggleIcon.kind = Md3Icon.KIND_CLOCK
             self.toggleIcon.invalidate()
+            self.refreshBoxLabels()
 
-            self.clockWrap.setVisibility(View.GONE)
-            self.displayRow.setVisibility(View.GONE)
-            self.inputWrap.setVisibility(View.VISIBLE)
-            self.inputWrap.setAlpha(0.0f)
-            self.inputWrap.animate().alpha(1.0f).setDuration(180 as i64).setInterpolator(decel).start()
-            Md3Anim.showKeyboard(self.ctx, self.hourInput)
+            self.clockWrap.animate().alpha(0.0f).scaleX(0.94f).scaleY(0.94f).setDuration(120 as i64).setInterpolator(accel).withEndAction(|| => {
+                self.finishModeSwap(token, true)
+            }).start()
+            self.numpadWrap.setVisibility(View.VISIBLE)
+            self.numpadWrap.setAlpha(0.0f)
+            self.numpadWrap.setScaleX(0.94f)
+            self.numpadWrap.setScaleY(0.94f)
+            self.numpadWrap.animate().alpha(1.0f).scaleX(1.0f).scaleY(1.0f).setDuration(190 as i64).setInterpolator(decel).start()
         else:
-            self.syncFromInputs()
             self.isInputMode = false
-            self.host.hideImeOnCancel = false
             self.titleTv.setText(I18n.s(self.ctx, "Выбор времени", "Select time"))
             self.toggleIcon.kind = Md3Icon.KIND_KEYBOARD
             self.toggleIcon.invalidate()
-            Md3Anim.hideKeyboard(self.ctx, self.hourInput)
-
-            self.inputWrap.setVisibility(View.GONE)
-            self.displayRow.setVisibility(View.VISIBLE)
-            self.clockWrap.setVisibility(View.VISIBLE)
-            self.displayRow.setAlpha(0.0f)
-            self.clockWrap.setAlpha(0.0f)
-            self.clockWrap.setScaleX(0.95f)
-            self.clockWrap.setScaleY(0.95f)
-            self.displayRow.animate().alpha(1.0f).setDuration(180 as i64).setInterpolator(decel).start()
-            self.clockWrap.animate().alpha(1.0f).scaleX(1.0f).scaleY(1.0f).setDuration(200 as i64).setInterpolator(decel).start()
             self.syncDisplayUi(false)
 
-    fn syncFromInputs() -> void:
-        val h = clampHour(parseSafe(self.hourInput.getText().toString(), self.hour))
-        val m = clampMinute(parseSafe(self.minInput.getText().toString(), self.minute))
-        self.hour = h
-        self.minute = m
+            self.numpadWrap.animate().alpha(0.0f).scaleX(0.94f).scaleY(0.94f).setDuration(120 as i64).setInterpolator(accel).withEndAction(|| => {
+                self.finishModeSwap(token, false)
+            }).start()
+            self.clockWrap.setVisibility(View.VISIBLE)
+            self.clockWrap.setAlpha(0.0f)
+            self.clockWrap.setScaleX(0.94f)
+            self.clockWrap.setScaleY(0.94f)
+            self.clockWrap.animate().alpha(1.0f).scaleX(1.0f).scaleY(1.0f).setDuration(200 as i64).setInterpolator(decel).start()
+
+    fn finishModeSwap(token: i32, toNumpad: bool) -> void:
+        if self.modeToken != token:
+            return
+        if toNumpad:
+            self.clockWrap.setVisibility(View.GONE)
+            self.clockWrap.setAlpha(1.0f)
+            self.clockWrap.setScaleX(1.0f)
+            self.clockWrap.setScaleY(1.0f)
+        else:
+            self.numpadWrap.setVisibility(View.GONE)
+            self.numpadWrap.setAlpha(1.0f)
+            self.numpadWrap.setScaleX(1.0f)
+            self.numpadWrap.setScaleY(1.0f)
 
     override fn onDialChanged(hour: i32, minute: i32, released: bool) -> void:
         self.hour = hour
@@ -693,9 +718,8 @@ class Md3TimePicker implements ClockDialListener:
             self.minBox.setText(DateUtils.pad2(self.minute))
 
     fn onConfirm() -> void:
-        if self.isInputMode:
-            self.syncFromInputs()
-        self.host.dismiss(self.isInputMode, || => {
+        self.padBuf = ""
+        self.host.dismiss(|| => {
             self.notifyPicked()
         })
 

@@ -208,6 +208,7 @@ class ReminderReceiver extends BroadcastReceiver:
         if intent == null:
             return
         ReminderScheduler.runCleanup(ctx)
+        ReminderWidgetProvider.updateAll(ctx)
         val noteId = intent.getLongExtra(ReminderConst.EXTRA_NOTE_ID, -1)
         if noteId <= 0:
             return
@@ -237,11 +238,13 @@ class MarkDoneReceiver extends BroadcastReceiver:
         store.setDone(noteId, true, System.currentTimeMillis())
         ReminderScheduler.cancel(ctx, noteId)
         ReminderScheduler.scheduleNextCleanup(ctx)
+        ReminderWidgetProvider.updateAll(ctx)
 
 @receiver(action="com.myworks.reminder.ACTION_CLEANUP", exported=false)
 class CleanupReceiver extends BroadcastReceiver:
     override fn onReceive(ctx: Context, intent: Intent) -> void:
         ReminderScheduler.runCleanup(ctx)
+        ReminderWidgetProvider.updateAll(ctx)
 
 @receiver(action="android.intent.action.BOOT_COMPLETED", exported=true)
 class BootReceiver extends BroadcastReceiver:
@@ -258,3 +261,4 @@ class BootReceiver extends BroadcastReceiver:
             elif note.stage > 0 and note.stage <= ReminderConst.MAX_REPEATS:
                 ReminderScheduler.scheduleAt(ctx, note.id, note.stage, now + 15000)
             i += 1
+        ReminderWidgetProvider.updateAll(ctx)

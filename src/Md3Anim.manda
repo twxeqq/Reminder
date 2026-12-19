@@ -69,7 +69,8 @@ object Md3Anim:
     static fn showKeyboard(ctx: Context, target: View) -> void:
         if ctx == null or target == null:
             return
-        target.requestFocus()
+        if !target.isFocused():
+            target.requestFocus()
         try:
             val imm = ctx.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
             if imm != null:
@@ -336,7 +337,6 @@ class Md3DialogHost:
     dimAnim: ValueAnimator = null
     curDim: f32 = 0.0f
     closing: bool = false
-    hideImeOnCancel: bool = false
 
     init(ctx: Context, theme: Md3Theme, dlg: Md3AnimatedDialog, card: View, cardWidthPx: i32):
         self.ctx = ctx
@@ -369,7 +369,7 @@ class Md3DialogHost:
             win.setSoftInputMode((WmLp.SOFT_INPUT_ADJUST_RESIZE | WmLp.SOFT_INPUT_STATE_UNCHANGED))
 
     fn onCancelRequested() -> void:
-        self.dismiss(self.hideImeOnCancel, null)
+        self.dismiss(null)
 
     fn applyDim(amount: f32) -> void:
         self.curDim = amount
@@ -406,12 +406,10 @@ class Md3DialogHost:
         self.card.animate().cancel()
         self.card.animate().alpha(1.0f).scaleX(1.0f).scaleY(1.0f).translationY(0.0f).setDuration(Md3Anim.DUR_DIALOG_IN).setInterpolator(Md3Anim.emphasizedDecelerate()).start()
 
-    fn dismiss(hideKeyboardOnClose: bool, onAfterDismiss: Runnable) -> void:
+    fn dismiss(onAfterDismiss: Runnable) -> void:
         if self.closing:
             return
         self.closing = true
-        if hideKeyboardOnClose:
-            Md3Anim.hideKeyboard(self.ctx, self.card)
         self.animateDim(self.curDim, 0.0f, Md3Anim.DUR_DIALOG_OUT, false)
         self.card.animate().cancel()
         self.card.animate().alpha(0.0f).scaleX(0.92f).scaleY(0.92f).translationY(self.theme.dpf(6.0f)).setDuration(Md3Anim.DUR_DIALOG_OUT).setInterpolator(Md3Anim.emphasizedAccelerate()).withEndAction(|| => {

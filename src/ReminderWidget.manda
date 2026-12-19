@@ -1,0 +1,281 @@
+package com.myworks.reminder
+
+import android.app: AlarmManager, PendingIntent
+import android.appwidget: AppWidgetManager, AppWidgetProvider
+import android.content: BroadcastReceiver, ComponentName, Context, Intent
+import android.content.res.ColorStateList
+import android.graphics: Bitmap, Bitmap$Config as BitmapConfig, Canvas, Paint, Paint$Cap as PaintCap, Paint$Style as PaintStyle, RectF
+import android.os.Build$VERSION as BuildVersion
+import android.view.View
+import android.widget.RemoteViews
+import java.lang.String as JString
+import java.util.Calendar
+
+object WidgetConst:
+    const ACTION_MIDNIGHT_REFRESH: String = "com.myworks.reminder.ACTION_WIDGET_MIDNIGHT"
+    const EXTRA_WIDGET_ACTION: String = "widget_action"
+    const VALUE_NEW_REMINDER: String = "new_reminder"
+    const VALUE_NEW_NOTE: String = "new_note"
+    const MIDNIGHT_REQ_CODE: i32 = 888009
+    const OPEN_APP_REQ_CODE: i32 = 888010
+    const ADD_MENU_REQ_CODE: i32 = 888011
+
+@widget(layout="reminder_widget", min_width="250dp", min_height="110dp", target_cell_width=4, target_cell_height=2, update_period_ms=1800000, resize_mode="horizontal|vertical", widget_category="home_screen", label="Напоминания", exported=true)
+class ReminderWidgetProvider extends AppWidgetProvider:
+    init():
+        super()
+
+    override fn onUpdate(ctx: Context, appWidgetManager: AppWidgetManager, appWidgetIds: [i32]) -> void:
+        if ctx == null or appWidgetManager == null or appWidgetIds == null:
+            return
+        try:
+            val rv = buildRemoteViews(ctx)
+            var i = 0
+            while i < appWidgetIds.length:
+                appWidgetManager.updateAppWidget(appWidgetIds[i], rv)
+                i += 1
+            scheduleMidnightRefresh(ctx)
+        catch e:
+            return
+
+    override fn onEnabled(ctx: Context) -> void:
+        if ctx != null:
+            scheduleMidnightRefresh(ctx)
+
+    override fn onDisabled(ctx: Context) -> void:
+        if ctx != null:
+            cancelMidnightRefresh(ctx)
+
+    static fn updateAll(ctx: Context) -> void:
+        if ctx == null:
+            return
+        try:
+            val mgr = AppWidgetManager.getInstance(ctx)
+            if mgr == null:
+                return
+            val cn = ComponentName(ctx, ReminderWidgetProvider.class)
+            val ids = mgr.getAppWidgetIds(cn)
+            if ids == null or ids.length == 0:
+                cancelMidnightRefresh(ctx)
+                return
+            val rv = buildRemoteViews(ctx)
+            var i = 0
+            while i < ids.length:
+                mgr.updateAppWidget(ids[i], rv)
+                i += 1
+            scheduleMidnightRefresh(ctx)
+        catch e:
+            return
+
+    static fn buildMidnightPendingIntent(ctx: Context) -> PendingIntent:
+        val intent = Intent(ctx, WidgetMidnightReceiver.class)
+        intent.setAction(WidgetConst.ACTION_MIDNIGHT_REFRESH)
+        val flags = (PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE)
+        return PendingIntent.getBroadcast(ctx, WidgetConst.MIDNIGHT_REQ_CODE, intent, flags)
+
+    static fn scheduleMidnightRefresh(ctx: Context) -> void:
+        val am = ctx.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+        if am == null:
+            return
+        val cal = Calendar.getInstance()
+        cal.set(Calendar.HOUR_OF_DAY, 0)
+        cal.set(Calendar.MINUTE, 0)
+        cal.set(Calendar.SECOND, 5)
+        cal.set(Calendar.MILLISECOND, 0)
+        cal.add(Calendar.DAY_OF_MONTH, 1)
+        val pi = buildMidnightPendingIntent(ctx)
+        try:
+            am.setAndAllowWhileIdle(AlarmManager.RTC, cal.getTimeInMillis(), pi)
+        catch e:
+            return
+
+    static fn cancelMidnightRefresh(ctx: Context) -> void:
+        val am = ctx.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+        if am == null:
+            return
+        try:
+            am.cancel(buildMidnightPendingIntent(ctx))
+        catch e:
+            return
+
+    static fn resId(ctx: Context, pkg: String, resType: String, name: String) -> i32:
+        return ctx.getResources().getIdentifier(name, resType, pkg)
+
+    static fn buildPlusButtonBitmap(bgColor: i32, fgColor: i32) -> Bitmap:
+        val size = 128
+        val bmp = Bitmap.createBitmap(size, size, BitmapConfig.ARGB_8888)
+        val c = Canvas(bmp)
+        val p = Paint(Paint.ANTI_ALIAS_FLAG)
+        p.setStyle(PaintStyle.FILL)
+        p.setColor(bgColor)
+        val rect = RectF(0.0f, 0.0f, size as f32, size as f32)
+        c.drawRoundRect(rect, 40.0f, 40.0f, p)
+        p.setColor(fgColor)
+        p.setStyle(PaintStyle.STROKE)
+        p.setStrokeCap(PaintCap.ROUND)
+        p.setStrokeWidth(9.0f)
+        val mid = 64.0f
+        val arm = 22.0f
+        c.drawLine(mid - arm, mid, mid + arm, mid, p)
+        c.drawLine(mid, mid - arm, mid, mid + arm, p)
+        return bmp
+
+    static fn formatRowMeta(note: NoteItem, todayKey: String, tomorrowKey: String, ru: bool) -> String:
+        val hhmm = DateUtils.formatTime(note.timeMinutes)
+        if note.dateKey.equals(todayKey):
+            if ru:
+                return f"Сегодня · {hhmm}"
+            return f"Today · {hhmm}"
+        if note.dateKey.equals(tomorrowKey):
+            if ru:
+                return f"Завтра · {hhmm}"
+            return f"Tomorrow · {hhmm}"
+        val y = DateUtils.parseYear(note.dateKey)
+        val m = DateUtils.parseMonth1(note.dateKey)
+        val d = DateUtils.parseDay(note.dateKey)
+        val cal = Calendar.getInstance()
+        cal.set(y, m - 1, d, 12, 0, 0)
+        val wd = DateUtils.weekdayShortLoc(cal.get(Calendar.DAY_OF_WEEK), ru)
+        if ru:
+            return f"{wd}, {d} {DateUtils.monthNameShortRu(m)} · {hhmm}"
+        return f"{wd}, {DateUtils.monthNameShortEn(m)} {d} · {hhmm}"
+
+    static fn buildRemoteViews(ctx: Context) -> RemoteViews:
+        val pkg = ctx.getPackageName()
+        val layoutId = resId(ctx, pkg, "layout", "reminder_widget")
+        val rv = RemoteViews(pkg, layoutId)
+        val t = Md3Theme(ctx)
+        val ru = I18n.isRuCtx(ctx)
+
+        val rootId = resId(ctx, pkg, "id", "widget_root")
+        val dayNumId = resId(ctx, pkg, "id", "widget_day_num")
+        val weekdayId = resId(ctx, pkg, "id", "widget_weekday")
+        val addBtnId = resId(ctx, pkg, "id", "widget_add_btn")
+        val emptyId = resId(ctx, pkg, "id", "widget_empty")
+        val blocksId = resId(ctx, pkg, "id", "widget_blocks")
+        val moreId = resId(ctx, pkg, "id", "widget_more")
+
+        var bgResId = resId(ctx, pkg, "drawable", "widget_bg")
+        if !t.isDark:
+            val lightId = resId(ctx, pkg, "drawable", "widget_bg_light")
+            if lightId != 0:
+                bgResId = lightId
+        if bgResId != 0:
+            rv.setInt(rootId, "setBackgroundResource", bgResId)
+        if BuildVersion.SDK_INT >= 31:
+            rv.setColorStateList(rootId, "setBackgroundTintList", ColorStateList.valueOf(t.surfaceHigh))
+
+        val cal = Calendar.getInstance()
+        val dayNum = cal.get(Calendar.DAY_OF_MONTH)
+        val dow = cal.get(Calendar.DAY_OF_WEEK)
+        val todayKey = DateUtils.todayKey()
+        val tomorrowKey = DateUtils.addDaysKey(todayKey, 1)
+        val endKey = DateUtils.addDaysKey(todayKey, 7)
+
+        rv.setTextViewText(dayNumId, JString.valueOf(dayNum))
+        rv.setTextColor(dayNumId, t.primary)
+        rv.setTextViewText(weekdayId, DateUtils.weekdayNameLoc(dow, ru).toLowerCase())
+        rv.setTextColor(weekdayId, t.onSurfaceVariant)
+
+        rv.setImageViewBitmap(addBtnId, buildPlusButtonBitmap(t.primaryContainer, t.onPrimaryContainer))
+
+        val piFlags = (PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE)
+        val openIntent = Intent()
+        openIntent.setClassName(ctx, "com.myworks.reminder.MainActivity")
+        openIntent.setFlags((Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP))
+        val openPi = PendingIntent.getActivity(ctx, WidgetConst.OPEN_APP_REQ_CODE, openIntent, piFlags)
+        rv.setOnClickPendingIntent(rootId, openPi)
+
+        val addIntent = Intent()
+        addIntent.setClassName(ctx, "com.myworks.reminder.WidgetAddActivity")
+        addIntent.setFlags((Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP))
+        val addPi = PendingIntent.getActivity(ctx, WidgetConst.ADD_MENU_REQ_CODE, addIntent, piFlags)
+        rv.setOnClickPendingIntent(addBtnId, addPi)
+
+        val store = NotesStore(ctx)
+        val upcoming = store.getUpcomingWidgetNotes(todayKey, endKey)
+        val count = upcoming.size()
+
+        val rowIds: [i32] = [
+            resId(ctx, pkg, "id", "widget_row_0"),
+            resId(ctx, pkg, "id", "widget_row_1"),
+            resId(ctx, pkg, "id", "widget_row_2")
+        ]
+        val metaIds: [i32] = [
+            resId(ctx, pkg, "id", "widget_meta_0"),
+            resId(ctx, pkg, "id", "widget_meta_1"),
+            resId(ctx, pkg, "id", "widget_meta_2")
+        ]
+        val titleIds: [i32] = [
+            resId(ctx, pkg, "id", "widget_title_0"),
+            resId(ctx, pkg, "id", "widget_title_1"),
+            resId(ctx, pkg, "id", "widget_title_2")
+        ]
+
+        val blockBgRes = resId(ctx, pkg, "drawable", "widget_block_bg")
+        var bi = 0
+        while bi < 3:
+            if blockBgRes != 0:
+                rv.setInt(rowIds[bi], "setBackgroundResource", blockBgRes)
+            if BuildVersion.SDK_INT >= 31:
+                rv.setColorStateList(rowIds[bi], "setBackgroundTintList", ColorStateList.valueOf(t.surfaceContainer))
+            bi += 1
+
+        if count == 0:
+            if ru:
+                rv.setTextViewText(emptyId, "На 7 дней дел нет")
+            else:
+                rv.setTextViewText(emptyId, "No reminders in 7 days")
+            rv.setTextColor(emptyId, t.onSurfaceVariant)
+            rv.setViewVisibility(emptyId, View.VISIBLE)
+            rv.setViewVisibility(blocksId, View.GONE)
+            return rv
+
+        rv.setViewVisibility(emptyId, View.GONE)
+        rv.setViewVisibility(blocksId, View.VISIBLE)
+        var i = 0
+        while i < 3:
+            if i < count:
+                val note = upcoming.get(i) as NoteItem
+                rv.setViewVisibility(rowIds[i], View.VISIBLE)
+                rv.setTextViewText(metaIds[i], formatRowMeta(note, todayKey, tomorrowKey, ru))
+                rv.setTextColor(metaIds[i], t.primary)
+                rv.setTextViewText(titleIds[i], note.title)
+                rv.setTextColor(titleIds[i], t.onSurface)
+            else:
+                # Keep equal 1/3 block height & top alignment even with 1 or 2 reminders
+                rv.setViewVisibility(rowIds[i], View.INVISIBLE)
+            i += 1
+
+        if count > 3:
+            val extra = count - 3
+            if ru:
+                rv.setTextViewText(moreId, f"+ ещё {extra}")
+            else:
+                rv.setTextViewText(moreId, f"+{extra} more")
+            rv.setTextColor(moreId, t.onSurfaceVariant)
+            rv.setViewVisibility(moreId, View.VISIBLE)
+        else:
+            rv.setViewVisibility(moreId, View.GONE)
+
+        return rv
+
+@receiver(action="com.myworks.reminder.ACTION_WIDGET_MIDNIGHT", exported=false)
+class WidgetMidnightReceiver extends BroadcastReceiver:
+    override fn onReceive(ctx: Context, intent: Intent) -> void:
+        ReminderWidgetProvider.updateAll(ctx)
+
+@receiver(action="android.intent.action.DATE_CHANGED", exported=true)
+class WidgetDateReceiver extends BroadcastReceiver:
+    override fn onReceive(ctx: Context, intent: Intent) -> void:
+        ReminderWidgetProvider.updateAll(ctx)
+
+@receiver(action="android.intent.action.TIME_SET", exported=true)
+class WidgetTimeReceiver extends BroadcastReceiver:
+    override fn onReceive(ctx: Context, intent: Intent) -> void:
+        ReminderWidgetProvider.updateAll(ctx)
+
+@receiver(action="android.intent.action.TIMEZONE_CHANGED", exported=true)
+class WidgetTzReceiver extends BroadcastReceiver:
+    override fn onReceive(ctx: Context, intent: Intent) -> void:
+        ReminderWidgetProvider.updateAll(ctx)
