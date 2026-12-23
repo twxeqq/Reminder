@@ -1,0 +1,783 @@
+package com.myworks.reminder
+
+import android.content.Context
+import android.graphics: PorterDuff$Mode as PorterDuffMode, PorterDuffColorFilter
+import android.view.View
+import android.view.inputmethod.InputMethodManager
+import android.widget.EditText
+import java.lang.Math
+import kora:
+    core: KoraContext, NodePool
+    gfx.Symbol
+    layout: KoraLayout, KoraScroll
+    md3e: Button, Chip, Icon, IconButton, KoraTextFieldDelegate, Md3eStyle, ModalBottomSheet, ModalBottomSheetDelegate, Surface, Text, TextField, TextFieldState
+    motion.MotionScheme
+
+interface ReminderEditorCallback:
+    fn onNoteSaved(title: String, dateKey: String, timeMinutes: i32, existing: NoteItem) -> void
+    fn onNoteDeleted(existing: NoteItem) -> void
+    fn onRequestDatePick(curDateKey: String) -> void
+    fn onRequestTimePick(curMinutes: i32) -> void
+
+interface PlainNoteEditorCallback:
+    fn onPlainNoteSaved(title: String, body: String, existing: PlainNoteItem) -> void
+    fn onPlainNoteDeleted(existing: PlainNoteItem) -> void
+
+interface LangSheetCallback:
+    fn onLanguageSelected(mode: String) -> void
+
+# Borderless Kora ModalBottomSheet for switching RU / EN / System language
+class KoraLangSheet:
+    var ctx: KoraContext
+    var sheetId: i32 = -1
+    var bodyHostId: i32 = -1
+    var cb: LangSheetCallback = null
+
+    init(ctx: KoraContext, cb: LangSheetCallback):
+        self.ctx = ctx
+        self.cb = cb
+
+    fn attach(blurTargetId: i32) -> i32:
+        val host = KoraLayout.column(ctx, 0.0f, 0.0f, NodePool.AL_STRETCH, null)
+        self.bodyHostId = host
+        self.rebuildBody()
+        self.sheetId = ModalBottomSheet.create(ctx, host, 0.44f, 0.44f, null)
+        if blurTargetId >= 0:
+            ModalBottomSheet.setBlurTarget(ctx, self.sheetId, blurTargetId, true)
+        return self.sheetId
+
+    fn open() -> void:
+        self.rebuildBody()
+        ModalBottomSheet.show(ctx, self.sheetId, false)
+
+    fn dismiss() -> void:
+        ModalBottomSheet.dismiss(ctx, self.sheetId)
+
+    fn isVisible() -> bool:
+        return self.sheetId >= 0 && ctx.pool.hasFlag(self.sheetId, NodePool.NF_VISIBLE)
+
+    fn isActive() -> bool:
+        if self.sheetId < 0 || !ctx.pool.isValid(self.sheetId):
+            return false
+        val del = ctx.pool.getDelegate(self.sheetId) as ModalBottomSheetDelegate
+        return del != null && del.detent != ModalBottomSheetDelegate.DETENT_DISMISSED
+
+    fn selectMode(mode: String) -> void:
+        I18n.setLangMode(ctx.androidContext, mode)
+        self.dismiss()
+        if self.cb != null:
+            self.cb.onLanguageSelected(mode)
+
+    fn rebuildBody() -> void:
+        if self.bodyHostId < 0 || !ctx.pool.isValid(self.bodyHostId):
+            return
+        val prev = KoraContext.setActive(ctx)
+        defer KoraContext.setActive(prev)
+        ctx.pool.clearChildren(self.bodyHostId)
+        val ru = I18n.isRuCtx(ctx.androidContext)
+        val cur = I18n.getLangMode(ctx.androidContext)
+
+        ctx.pushParent(self.bodyHostId)
+        val col = KoraLayout.column(ctx, 10.0f, 0.0f, NodePool.AL_STRETCH, || => {
+            self.buildLangOptions(ru, cur)
+        })
+        ctx.pool.setPadding(col, ctx.dp(20.0f), ctx.dp(4.0f), ctx.dp(20.0f), ctx.dp(20.0f))
+        ctx.popParent()
+        ctx.markDirty(self.bodyHostId, (NodePool.DF_MEASURE | NodePool.DF_LAYOUT | NodePool.DF_DRAW))
+        if self.sheetId >= 0:
+            ctx.markDirty(self.sheetId, (NodePool.DF_MEASURE | NodePool.DF_LAYOUT | NodePool.DF_DRAW))
+        ctx.requestFrame()
+
+    fn buildLangOptions(ru: bool, cur: String) -> void:
+        val hdr = ru ? "Язык интерфейса" : "App language"
+        val sysTitle = ru ? "Как в системе" : "System default"
+        val sysSub = ru ? "Подстраивается под язык телефона" : "Follows your device language"
+        Text.create(ctx, hdr, Md3eStyle.TYPE_HEADLINE_SMALL_EMP, Md3eStyle.ROLE_ON_SURFACE)
+        self.buildOption(I18n.MODE_AUTO, sysTitle, sysSub, cur.equals(I18n.MODE_AUTO))
+        self.buildOption(I18n.MODE_RU, "Русский", "Русский интерфейс", cur.equals(I18n.MODE_RU))
+        self.buildOption(I18n.MODE_EN, "English", "English interface", cur.equals(I18n.MODE_EN))
+
+    fn buildOption(mode: String, title: String, subtitle: String, selected: bool) -> void:
+        val bgRole = selected ? Md3eStyle.ROLE_PRIMARY_CONTAINER : Md3eStyle.ROLE_SURFACE_CONTAINER
+        val fgRole = selected ? Md3eStyle.ROLE_ON_PRIMARY_CONTAINER : Md3eStyle.ROLE_ON_SURFACE
+        val subRole = selected ? Md3eStyle.ROLE_ON_PRIMARY_CONTAINER : Md3eStyle.ROLE_ON_SURFACE_VARIANT
+        val sId = Surface.create(ctx, bgRole, 20.0f, 0.0f, 0.0f, Md3eStyle.ROLE_OUTLINE_VARIANT, 14.0f, 0, || => {
+            self.selectMode(mode)
+        }, null)
+        ctx.pushParent(sId)
+        self.buildOptionRow(title, subtitle, fgRole, subRole, selected)
+        ctx.popParent()
+
+    fn buildOptionRow(title: String, subtitle: String, fgRole: i32, subRole: i32, selected: bool) -> void:
+        val row = KoraLayout.row(ctx, 12.0f, 0.0f, NodePool.AL_SPACE_BETWEEN, NodePool.AL_CENTER, null)
+        ctx.pushParent(row)
+        self.buildOptionRowContent(title, subtitle, fgRole, subRole, selected)
+        ctx.popParent()
+
+    fn buildOptionRowContent(title: String, subtitle: String, fgRole: i32, subRole: i32, selected: bool) -> void:
+        val txtCol = KoraLayout.column(ctx, 2.0f, 0.0f, NodePool.AL_START, null)
+        ctx.pushParent(txtCol)
+        Text.create(ctx, title, Md3eStyle.TYPE_TITLE_MEDIUM_EMP, fgRole)
+        Text.create(ctx, subtitle, Md3eStyle.TYPE_BODY_SMALL, subRole)
+        ctx.popParent()
+        KoraLayout.setWeight(ctx, txtCol, 1.0f)
+        if selected:
+            Icon.create(ctx, Symbol.CHECK_CIRCLE, 22.0f, true, Md3eStyle.ROLE_ON_PRIMARY_CONTAINER)
+
+# Borderless Kora ModalBottomSheet for creating/editing timed reminders
+class KoraNoteSheet:
+    static const BASE_PARTIAL: f32 = 0.50f
+    static const EXPANDED_FRAC: f32 = 0.88f
+
+    var ctx: KoraContext
+    var sheetId: i32 = -1
+    var bodyHostId: i32 = -1
+    var cb: ReminderEditorCallback = null
+    var onUserDismiss: Runnable = null
+    var onCancelIme: Runnable = null
+    var existing: NoteItem = null
+    var draftDateKey: String = ""
+    var draftMinutes: i32 = 0
+    var textState: TextFieldState = null
+    var dateBtnId: i32 = -1
+    var timeBtnId: i32 = -1
+    var lastSpringImeTarget: f32 = -1.0f
+
+    init(ctx: KoraContext, cb: ReminderEditorCallback):
+        self.ctx = ctx
+        self.cb = cb
+        self.draftDateKey = DateUtils.todayKey()
+        self.draftMinutes = (DateUtils.currentMinutesOfDay() + 30) % 1440
+
+    fn attach(blurTargetId: i32) -> i32:
+        val host = KoraLayout.column(ctx, 0.0f, 0.0f, NodePool.AL_STRETCH, null)
+        self.bodyHostId = host
+        self.rebuildBody()
+        self.sheetId = ModalBottomSheet.create(ctx, host, KoraNoteSheet.BASE_PARTIAL, KoraNoteSheet.EXPANDED_FRAC, || => {
+            self.onUserDismissed()
+        })
+        if blurTargetId >= 0:
+            ModalBottomSheet.setBlurTarget(ctx, self.sheetId, blurTargetId, true)
+        return self.sheetId
+
+    fn onUserDismissed() -> void:
+        if self.onCancelIme != null:
+            self.onCancelIme.run()
+        self.clearFieldFocus()
+        self.lastSpringImeTarget = -1.0f
+        if self.onUserDismiss != null:
+            self.onUserDismiss.run()
+
+    fn clearFieldFocus() -> void:
+        if self.textState != null:
+            self.textState.clearFocus()
+
+    fn isFieldFocused() -> bool:
+        return self.textState != null && self.textState.focused
+
+    fn openFrac() -> f32:
+        if self.sheetId < 0 || !ctx.pool.isValid(self.sheetId):
+            return 0.0f
+        val del = ctx.pool.getDelegate(self.sheetId) as ModalBottomSheetDelegate
+        if del == null || del.detent == ModalBottomSheetDelegate.DETENT_DISMISSED:
+            return 0.0f
+        return del.currentFrac(ctx)
+
+    fn isDragging() -> bool:
+        if self.sheetId < 0 || !ctx.pool.isValid(self.sheetId):
+            return false
+        val del = ctx.pool.getDelegate(self.sheetId) as ModalBottomSheetDelegate
+        return del != null && del.dragActive
+
+    fn getFocusEdit() -> EditText:
+        if self.textState == null:
+            return null
+        val del = self.textState.delegateRef
+        if del == null || !del.attached:
+            return null
+        return del.editView
+
+    fn ensureFieldAttached() -> void:
+        if self.textState == null:
+            return
+        val del = self.textState.delegateRef
+        if del != null && !del.attached:
+            del.ensureAttached(ctx)
+
+    fn isFocusTargetReady() -> bool:
+        val edit = self.getFocusEdit()
+        if edit == null:
+            self.ensureFieldAttached()
+            return false
+        if !edit.isAttachedToWindow() || !edit.hasWindowFocus():
+            return false
+        if edit.getVisibility() != View.VISIBLE:
+            ctx.requestFrame()
+            return false
+        return true
+
+    fn tryRequestFieldFocus(imeAlreadyVisible: bool) -> bool:
+        if self.textState == null || !self.textState.enabled || self.textState.readOnly:
+            return true
+        val edit = self.getFocusEdit()
+        if edit == null || !edit.isAttachedToWindow() || edit.getVisibility() != View.VISIBLE || !edit.hasWindowFocus():
+            return false
+        val hadFocus = edit.hasFocus()
+        if hadFocus && imeAlreadyVisible:
+            return true
+        if !hadFocus:
+            if !edit.requestFocus():
+                return false
+            val editable = edit.getText()
+            val endPos = editable != null ? editable.length() : 0
+            KoraTextFieldDelegate.safeSetSelection(edit, endPos)
+        val aCtx = ctx.androidContext
+        val imm = aCtx != null ? (aCtx.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager) : null
+        if imm == null:
+            return true
+        return imm.showSoftInput(edit, InputMethodManager.SHOW_IMPLICIT)
+
+    fn updateImeExpansion(imeFrac: f32, sheetH: i32, topPad: i32) -> void:
+        if self.sheetId < 0 || !ctx.pool.isValid(self.sheetId) || sheetH <= 0:
+            return
+        val del = ctx.pool.getDelegate(self.sheetId) as ModalBottomSheetDelegate
+        if del == null || del.detent != ModalBottomSheetDelegate.DETENT_PARTIAL || del.dragActive:
+            return
+        var p = imeFrac
+        if p < 0.0f:
+            p = 0.0f
+        elif p > 1.0f:
+            p = 1.0f
+        val safeH = sheetH as f32
+        var imeMax = (safeH - (topPad as f32) - ctx.dp(8.0f)) / safeH
+        if imeMax > KoraNoteSheet.EXPANDED_FRAC:
+            imeMax = KoraNoteSheet.EXPANDED_FRAC
+        if imeMax < 0.48f:
+            imeMax = 0.48f
+        # Size sheet snugly to its real content (~384dp incl. 48dp handle) instead of stretching to 88%
+        var target = ctx.dp(384.0f) / safeH
+        if target > imeMax:
+            target = imeMax
+        if target < 0.46f:
+            target = 0.46f
+        if p <= 0.001f && target > KoraNoteSheet.BASE_PARTIAL:
+            target = KoraNoteSheet.BASE_PARTIAL
+        if Math.abs(del.partialFraction - target) > 0.0005f:
+            del.partialFraction = target
+        if ctx.springs.isSettled(del.fracHandle):
+            self.lastSpringImeTarget = -1.0f
+            if p > 0.001f || Math.abs(ctx.springs.getValue(del.fracHandle, target) - target) > 0.001f:
+                del.fracHandle = -1
+        elif Math.abs(target - self.lastSpringImeTarget) > 0.015f:
+            self.lastSpringImeTarget = target
+            val cur = del.currentFrac(ctx)
+            val m = ctx.motionScheme != null ? ctx.motionScheme : MotionScheme.expressive()
+            val damp = m.defaultSpatialDamping < 0.86f ? 0.86f : m.defaultSpatialDamping
+            del.fracHandle = ctx.springs.animate(self.sheetId, ModalBottomSheetDelegate.SLOT_FRAC, cur, target, m.defaultSpatialStiffness, damp)
+
+    fn open(initialDateKey: String, existing: NoteItem) -> void:
+        self.existing = existing
+        self.lastSpringImeTarget = -1.0f
+        if self.sheetId >= 0 && ctx.pool.isValid(self.sheetId):
+            val del = ctx.pool.getDelegate(self.sheetId) as ModalBottomSheetDelegate
+            if del != null:
+                del.partialFraction = KoraNoteSheet.BASE_PARTIAL
+        var startDate = initialDateKey
+        if startDate == null || startDate.length() != 10:
+            startDate = DateUtils.todayKey()
+        var startMin = (DateUtils.currentMinutesOfDay() + 30) % 1440
+        if existing != null:
+            startDate = existing.dateKey
+            startMin = existing.timeMinutes
+        elif DateUtils.currentMinutesOfDay() + 30 >= 1440:
+            startDate = DateUtils.addDaysKey(startDate, 1)
+        self.draftDateKey = startDate
+        self.draftMinutes = startMin
+        self.rebuildBody()
+        ModalBottomSheet.show(ctx, self.sheetId, false)
+
+    fn dismiss() -> void:
+        if self.onCancelIme != null:
+            self.onCancelIme.run()
+        self.clearFieldFocus()
+        self.lastSpringImeTarget = -1.0f
+        if self.sheetId >= 0:
+            ModalBottomSheet.dismiss(ctx, self.sheetId)
+
+    fn isVisible() -> bool:
+        return self.sheetId >= 0 && ctx.pool.hasFlag(self.sheetId, NodePool.NF_VISIBLE)
+
+    fn isActive() -> bool:
+        if self.sheetId < 0 || !ctx.pool.isValid(self.sheetId):
+            return false
+        val del = ctx.pool.getDelegate(self.sheetId) as ModalBottomSheetDelegate
+        return del != null && del.detent != ModalBottomSheetDelegate.DETENT_DISMISSED
+
+    fn setDraftDate(dateKey: String) -> void:
+        self.draftDateKey = dateKey
+        val ru = I18n.isRuCtx(ctx.androidContext)
+        if self.dateBtnId >= 0 && ctx.pool.isValid(self.dateBtnId):
+            Button.setLabel(ctx, self.dateBtnId, DateUtils.dateShortChipLoc(self.draftDateKey, ru))
+
+    fn setDraftTime(hour24: i32, minute: i32) -> void:
+        self.draftMinutes = hour24 * 60 + minute
+        if self.timeBtnId >= 0 && ctx.pool.isValid(self.timeBtnId):
+            Button.setLabel(ctx, self.timeBtnId, DateUtils.formatTime(self.draftMinutes))
+
+    fn applyPreset(idx: i32) -> void:
+        val today = DateUtils.todayKey()
+        val nowMin = DateUtils.currentMinutesOfDay()
+        if idx == 0:
+            val total = nowMin + 10
+            self.draftDateKey = total >= 1440 ? DateUtils.addDaysKey(today, 1) : today
+            self.draftMinutes = total % 1440
+        elif idx == 1:
+            val total = nowMin + 60
+            self.draftDateKey = total >= 1440 ? DateUtils.addDaysKey(today, 1) : today
+            self.draftMinutes = total % 1440
+        elif idx == 2:
+            self.draftDateKey = today
+            self.draftMinutes = 19 * 60
+        else:
+            self.draftDateKey = DateUtils.addDaysKey(today, 1)
+            self.draftMinutes = 9 * 60
+        self.setDraftDate(self.draftDateKey)
+        self.setDraftTime(self.draftMinutes / 60, self.draftMinutes % 60)
+
+    fn deleteClicked() -> void:
+        self.dismiss()
+        if self.cb != null:
+            self.cb.onNoteDeleted(self.existing)
+
+    fn requestDatePick() -> void:
+        if self.onCancelIme != null:
+            self.onCancelIme.run()
+        if self.cb != null:
+            self.cb.onRequestDatePick(self.draftDateKey)
+
+    fn requestTimePick() -> void:
+        if self.onCancelIme != null:
+            self.onCancelIme.run()
+        if self.cb != null:
+            self.cb.onRequestTimePick(self.draftMinutes)
+
+    fn rebuildBody() -> void:
+        if self.bodyHostId < 0 || !ctx.pool.isValid(self.bodyHostId):
+            return
+        val prev = KoraContext.setActive(ctx)
+        defer KoraContext.setActive(prev)
+        ctx.pool.clearChildren(self.bodyHostId)
+        val ru = I18n.isRuCtx(ctx.androidContext)
+        val initTitle = self.existing != null ? self.existing.title : ""
+        val hint = ru ? "Что нужно сделать?" : "What needs to be done?"
+        val st = TextFieldState(initTitle, hint, "")
+        st.singleLine = false
+        self.textState = st
+
+        ctx.pushParent(self.bodyHostId)
+        val col = KoraLayout.column(ctx, 12.0f, 0.0f, NodePool.AL_STRETCH, || => {
+            self.buildNoteBody(ru, st)
+        })
+        ctx.pool.setPadding(col, 0.0f, ctx.dp(4.0f), 0.0f, ctx.dp(16.0f))
+        ctx.popParent()
+        ctx.markDirty(self.bodyHostId, (NodePool.DF_MEASURE | NodePool.DF_LAYOUT | NodePool.DF_DRAW))
+        if self.sheetId >= 0:
+            ctx.markDirty(self.sheetId, (NodePool.DF_MEASURE | NodePool.DF_LAYOUT | NodePool.DF_DRAW))
+        ctx.requestFrame()
+
+    fn stripFieldBorder(tfId: i32) -> void:
+        if tfId < 0 || !ctx.pool.isValid(tfId):
+            return
+        val del = ctx.pool.getDelegate(tfId) as KoraTextFieldDelegate
+        if del == null:
+            return
+        val cf = PorterDuffColorFilter(0, PorterDuffMode.CLEAR)
+        if del.borderPaint != null:
+            del.borderPaint.setColorFilter(cf)
+        if del.indicatorPaint != null:
+            del.indicatorPaint.setColorFilter(cf)
+
+    fn buildNoteBody(ru: bool, st: TextFieldState) -> void:
+        val hdrRow = KoraLayout.row(ctx, 8.0f, 0.0f, NodePool.AL_SPACE_BETWEEN, NodePool.AL_CENTER, || => {
+            self.buildNoteHeaderContent(ru)
+        })
+        ctx.pool.setPadding(hdrRow, ctx.dp(20.0f), 0.0f, ctx.dp(20.0f), 0.0f)
+
+        val fieldWrap = KoraLayout.column(ctx, 0.0f, 0.0f, NodePool.AL_STRETCH, null)
+        ctx.pool.setPadding(fieldWrap, ctx.dp(20.0f), 0.0f, ctx.dp(20.0f), 0.0f)
+        ctx.pushParent(fieldWrap)
+        val tfId = TextField.tonal(ctx, st, -2.0f, 20.0f)
+        self.stripFieldBorder(tfId)
+        ctx.popParent()
+
+        val dtRow = KoraLayout.row(ctx, 8.0f, 0.0f, NodePool.AL_CENTER, NodePool.AL_CENTER, || => {
+            self.buildDateTimeButtons(ru)
+        })
+        ctx.pool.setPadding(dtRow, ctx.dp(20.0f), 0.0f, ctx.dp(20.0f), 0.0f)
+
+        # Bound horizontal KoraScroll height so it doesn't swallow the sheet height and push actions offscreen
+        val pScroll = KoraScroll.create(ctx, false, || => {
+            self.buildPresetRow(ru)
+        })
+        ctx.pool.setSize(pScroll, -2.0f, ctx.dp(40.0f))
+
+        val actRow = KoraLayout.row(ctx, 8.0f, 0.0f, NodePool.AL_END, NodePool.AL_CENTER, || => {
+            self.buildNoteActions(ru)
+        })
+        ctx.pool.setPadding(actRow, ctx.dp(20.0f), 0.0f, ctx.dp(20.0f), 0.0f)
+
+    fn buildNoteHeaderContent(ru: bool) -> void:
+        val editTitle = ru ? "Редактировать дело" : "Edit reminder"
+        val newTitle = ru ? "Новое напоминание" : "New reminder"
+        val hdr = self.existing != null ? editTitle : newTitle
+        val tId = Text.create(ctx, hdr, Md3eStyle.TYPE_HEADLINE_SMALL_EMP, Md3eStyle.ROLE_ON_SURFACE)
+        KoraLayout.setWeight(ctx, tId, 1.0f)
+        if self.existing != null:
+            IconButton.create(ctx, Symbol.DELETE, IconButton.VARIANT_TONAL, Md3eStyle.SIZE_S, IconButton.WIDTH_DEFAULT, false, true, "Delete", || => {
+                self.deleteClicked()
+            })
+
+    fn buildDateTimeButtons(ru: bool) -> void:
+        val dateLbl = DateUtils.dateShortChipLoc(self.draftDateKey, ru)
+        val dId = Button.create(ctx, dateLbl, Button.VARIANT_TONAL, Md3eStyle.SIZE_S, Symbol.CALENDAR_TODAY, -1, Button.SHAPE_ROUND, true, || => {
+            self.requestDatePick()
+        })
+        KoraLayout.setWeight(ctx, dId, 1.0f)
+        self.dateBtnId = dId
+
+        val timeLbl = DateUtils.formatTime(self.draftMinutes)
+        val tmId = Button.create(ctx, timeLbl, Button.VARIANT_TONAL, Md3eStyle.SIZE_S, Symbol.SCHEDULE, -1, Button.SHAPE_ROUND, true, || => {
+            self.requestTimePick()
+        })
+        KoraLayout.setWeight(ctx, tmId, 1.0f)
+        self.timeBtnId = tmId
+
+    fn buildPresetRow(ru: bool) -> void:
+        val row = KoraLayout.row(ctx, 6.0f, 0.0f, NodePool.AL_START, NodePool.AL_CENTER, || => {
+            self.buildPresetChips(ru)
+        })
+        ctx.pool.setPadding(row, ctx.dp(20.0f), 0.0f, ctx.dp(20.0f), 0.0f)
+
+    fn buildPresetChips(ru: bool) -> void:
+        val l0 = ru ? "+10 мин" : "+10 min"
+        val l1 = ru ? "+1 час" : "+1 hr"
+        val l2 = "19:00"
+        val l3 = ru ? "Завтра 09:00" : "Tomorrow 09:00"
+        Chip.suggestion(ctx, l0, -1, || => {
+            self.applyPreset(0)
+        }, true)
+        Chip.suggestion(ctx, l1, -1, || => {
+            self.applyPreset(1)
+        }, true)
+        Chip.suggestion(ctx, l2, -1, || => {
+            self.applyPreset(2)
+        }, true)
+        Chip.suggestion(ctx, l3, -1, || => {
+            self.applyPreset(3)
+        }, true)
+
+    fn buildNoteActions(ru: bool) -> void:
+        val cancelLbl = ru ? "Отмена" : "Cancel"
+        val saveLbl = ru ? "Сохранить" : "Save"
+        Button.create(ctx, cancelLbl, Button.VARIANT_TEXT, Md3eStyle.SIZE_S, -1, -1, Button.SHAPE_ROUND, true, || => {
+            self.dismiss()
+        })
+        Button.create(ctx, saveLbl, Button.VARIANT_FILLED, Md3eStyle.SIZE_S, Symbol.CHECK, -1, Button.SHAPE_ROUND, true, || => {
+            self.saveClicked()
+        })
+
+    fn saveClicked() -> void:
+        val raw = self.textState != null ? self.textState.getValue().trim() : ""
+        val ru = I18n.isRuCtx(ctx.androidContext)
+        if raw.isEmpty():
+            if self.textState != null:
+                val err = ru ? "Сначала введи текст дела" : "Enter reminder text first"
+                self.textState.setError(err)
+            return
+        self.dismiss()
+        if self.cb != null:
+            self.cb.onNoteSaved(raw, self.draftDateKey, self.draftMinutes, self.existing)
+
+# Borderless Kora ModalBottomSheet with 2026 connected tonal inputs for plain notes
+class KoraPlainNoteSheet:
+    static const BASE_PARTIAL: f32 = 0.46f
+    static const EXPANDED_FRAC: f32 = 0.90f
+
+    var ctx: KoraContext
+    var sheetId: i32 = -1
+    var bodyHostId: i32 = -1
+    var cb: PlainNoteEditorCallback = null
+    var onCancelIme: Runnable = null
+    var existing: PlainNoteItem = null
+    var titleState: TextFieldState = null
+    var bodyState: TextFieldState = null
+    var focusBodyOnCreate: bool = true
+    var lastSpringImeTarget: f32 = -1.0f
+
+    init(ctx: KoraContext, cb: PlainNoteEditorCallback):
+        self.ctx = ctx
+        self.cb = cb
+
+    fn attach(blurTargetId: i32) -> i32:
+        val host = KoraLayout.column(ctx, 0.0f, 0.0f, NodePool.AL_STRETCH, null)
+        self.bodyHostId = host
+        self.rebuildBody()
+        self.sheetId = ModalBottomSheet.create(ctx, host, KoraPlainNoteSheet.BASE_PARTIAL, KoraPlainNoteSheet.EXPANDED_FRAC, || => {
+            self.onUserDismissed()
+        })
+        if blurTargetId >= 0:
+            ModalBottomSheet.setBlurTarget(ctx, self.sheetId, blurTargetId, true)
+        return self.sheetId
+
+    fn onUserDismissed() -> void:
+        if self.onCancelIme != null:
+            self.onCancelIme.run()
+        self.clearFieldFocus()
+        self.lastSpringImeTarget = -1.0f
+
+    fn clearFieldFocus() -> void:
+        if self.titleState != null:
+            self.titleState.clearFocus()
+        if self.bodyState != null:
+            self.bodyState.clearFocus()
+
+    fn isFieldFocused() -> bool:
+        val tf = self.titleState != null && self.titleState.focused
+        val bf = self.bodyState != null && self.bodyState.focused
+        return tf || bf
+
+    fn openFrac() -> f32:
+        if self.sheetId < 0 || !ctx.pool.isValid(self.sheetId):
+            return 0.0f
+        val del = ctx.pool.getDelegate(self.sheetId) as ModalBottomSheetDelegate
+        if del == null || del.detent == ModalBottomSheetDelegate.DETENT_DISMISSED:
+            return 0.0f
+        return del.currentFrac(ctx)
+
+    fn isDragging() -> bool:
+        if self.sheetId < 0 || !ctx.pool.isValid(self.sheetId):
+            return false
+        val del = ctx.pool.getDelegate(self.sheetId) as ModalBottomSheetDelegate
+        return del != null && del.dragActive
+
+    fn focusTargetState() -> TextFieldState:
+        if self.focusBodyOnCreate:
+            return self.bodyState
+        return self.titleState
+
+    fn getFocusEdit() -> EditText:
+        val st = self.focusTargetState()
+        if st == null:
+            return null
+        val del = st.delegateRef
+        if del == null || !del.attached:
+            return null
+        return del.editView
+
+    fn ensureFieldAttached() -> void:
+        val st = self.focusTargetState()
+        if st == null:
+            return
+        val del = st.delegateRef
+        if del != null && !del.attached:
+            del.ensureAttached(ctx)
+
+    fn isFocusTargetReady() -> bool:
+        val edit = self.getFocusEdit()
+        if edit == null:
+            self.ensureFieldAttached()
+            return false
+        if !edit.isAttachedToWindow() || !edit.hasWindowFocus():
+            return false
+        if edit.getVisibility() != View.VISIBLE:
+            ctx.requestFrame()
+            return false
+        return true
+
+    fn tryRequestFieldFocus(imeAlreadyVisible: bool) -> bool:
+        val st = self.focusTargetState()
+        if st == null || !st.enabled || st.readOnly:
+            return true
+        val edit = self.getFocusEdit()
+        if edit == null || !edit.isAttachedToWindow() || edit.getVisibility() != View.VISIBLE || !edit.hasWindowFocus():
+            return false
+        val hadFocus = edit.hasFocus()
+        if hadFocus && imeAlreadyVisible:
+            return true
+        if !hadFocus:
+            if !edit.requestFocus():
+                return false
+            val editable = edit.getText()
+            val endPos = editable != null ? editable.length() : 0
+            KoraTextFieldDelegate.safeSetSelection(edit, endPos)
+        val aCtx = ctx.androidContext
+        val imm = aCtx != null ? (aCtx.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager) : null
+        if imm == null:
+            return true
+        return imm.showSoftInput(edit, InputMethodManager.SHOW_IMPLICIT)
+
+    fn updateImeExpansion(imeFrac: f32, sheetH: i32, topPad: i32) -> void:
+        if self.sheetId < 0 || !ctx.pool.isValid(self.sheetId) || sheetH <= 0:
+            return
+        val del = ctx.pool.getDelegate(self.sheetId) as ModalBottomSheetDelegate
+        if del == null || del.detent != ModalBottomSheetDelegate.DETENT_PARTIAL || del.dragActive:
+            return
+        var p = imeFrac
+        if p < 0.0f:
+            p = 0.0f
+        elif p > 1.0f:
+            p = 1.0f
+        val safeH = sheetH as f32
+        var imeMax = (safeH - (topPad as f32) - ctx.dp(8.0f)) / safeH
+        if imeMax > KoraPlainNoteSheet.EXPANDED_FRAC:
+            imeMax = KoraPlainNoteSheet.EXPANDED_FRAC
+        if imeMax < 0.46f:
+            imeMax = 0.46f
+        var target = ctx.dp(344.0f) / safeH
+        if target > imeMax:
+            target = imeMax
+        if target < 0.44f:
+            target = 0.44f
+        if p <= 0.001f && target > KoraPlainNoteSheet.BASE_PARTIAL:
+            target = KoraPlainNoteSheet.BASE_PARTIAL
+        if Math.abs(del.partialFraction - target) > 0.0005f:
+            del.partialFraction = target
+        if ctx.springs.isSettled(del.fracHandle):
+            self.lastSpringImeTarget = -1.0f
+            if p > 0.001f || Math.abs(ctx.springs.getValue(del.fracHandle, target) - target) > 0.001f:
+                del.fracHandle = -1
+        elif Math.abs(target - self.lastSpringImeTarget) > 0.015f:
+            self.lastSpringImeTarget = target
+            val cur = del.currentFrac(ctx)
+            val m = ctx.motionScheme != null ? ctx.motionScheme : MotionScheme.expressive()
+            val damp = m.defaultSpatialDamping < 0.86f ? 0.86f : m.defaultSpatialDamping
+            del.fracHandle = ctx.springs.animate(self.sheetId, ModalBottomSheetDelegate.SLOT_FRAC, cur, target, m.defaultSpatialStiffness, damp)
+
+    fn open(existing: PlainNoteItem) -> void:
+        self.existing = existing
+        self.lastSpringImeTarget = -1.0f
+        if self.sheetId >= 0 && ctx.pool.isValid(self.sheetId):
+            val del = ctx.pool.getDelegate(self.sheetId) as ModalBottomSheetDelegate
+            if del != null:
+                del.partialFraction = KoraPlainNoteSheet.BASE_PARTIAL
+        self.rebuildBody()
+        ModalBottomSheet.show(ctx, self.sheetId, false)
+
+    fn dismiss() -> void:
+        if self.onCancelIme != null:
+            self.onCancelIme.run()
+        self.clearFieldFocus()
+        self.lastSpringImeTarget = -1.0f
+        if self.sheetId >= 0:
+            ModalBottomSheet.dismiss(ctx, self.sheetId)
+
+    fn isVisible() -> bool:
+        return self.sheetId >= 0 && ctx.pool.hasFlag(self.sheetId, NodePool.NF_VISIBLE)
+
+    fn isActive() -> bool:
+        if self.sheetId < 0 || !ctx.pool.isValid(self.sheetId):
+            return false
+        val del = ctx.pool.getDelegate(self.sheetId) as ModalBottomSheetDelegate
+        return del != null && del.detent != ModalBottomSheetDelegate.DETENT_DISMISSED
+
+    fn deleteClicked() -> void:
+        self.dismiss()
+        if self.cb != null:
+            self.cb.onPlainNoteDeleted(self.existing)
+
+    fn rebuildBody() -> void:
+        if self.bodyHostId < 0 || !ctx.pool.isValid(self.bodyHostId):
+            return
+        val prev = KoraContext.setActive(ctx)
+        defer KoraContext.setActive(prev)
+        ctx.pool.clearChildren(self.bodyHostId)
+        val ru = I18n.isRuCtx(ctx.androidContext)
+
+        val initTitle = self.existing != null ? self.existing.title : ""
+        val titleHint = ru ? "Заголовок (необязательно)" : "Title (optional)"
+        val tSt = TextFieldState(initTitle, titleHint, "")
+        tSt.singleLine = true
+        self.titleState = tSt
+
+        val initBody = self.existing != null ? self.existing.body : ""
+        val bodyHint = ru ? "Текст заметки" : "Note text"
+        val bSt = TextFieldState(initBody, bodyHint, "")
+        bSt.singleLine = false
+        self.bodyState = bSt
+
+        ctx.pushParent(self.bodyHostId)
+        val col = KoraLayout.column(ctx, 12.0f, 0.0f, NodePool.AL_STRETCH, || => {
+            self.buildPlainBody(ru, tSt, bSt)
+        })
+        ctx.pool.setPadding(col, ctx.dp(20.0f), ctx.dp(4.0f), ctx.dp(20.0f), ctx.dp(16.0f))
+        ctx.popParent()
+        ctx.markDirty(self.bodyHostId, (NodePool.DF_MEASURE | NodePool.DF_LAYOUT | NodePool.DF_DRAW))
+        if self.sheetId >= 0:
+            ctx.markDirty(self.sheetId, (NodePool.DF_MEASURE | NodePool.DF_LAYOUT | NodePool.DF_DRAW))
+        ctx.requestFrame()
+
+    fn buildPlainBody(ru: bool, tSt: TextFieldState, bSt: TextFieldState) -> void:
+        KoraLayout.row(ctx, 8.0f, 0.0f, NodePool.AL_SPACE_BETWEEN, NodePool.AL_CENTER, || => {
+            self.buildPlainHeaderContent(ru)
+        })
+
+        # Connected borderless 2026 MD3e tonal inputs (20dp outer, 6dp inner)
+        KoraLayout.column(ctx, 3.0f, 0.0f, NodePool.AL_STRETCH, || => {
+            self.buildPlainFields(tSt, bSt)
+        })
+
+        KoraLayout.row(ctx, 8.0f, 0.0f, NodePool.AL_END, NodePool.AL_CENTER, || => {
+            self.buildPlainActions(ru)
+        })
+
+    fn buildPlainHeaderContent(ru: bool) -> void:
+        val editTitle = ru ? "Редактировать заметку" : "Edit note"
+        val newTitle = ru ? "Новая заметка" : "New note"
+        val hdr = self.existing != null ? editTitle : newTitle
+        val tId = Text.create(ctx, hdr, Md3eStyle.TYPE_HEADLINE_SMALL_EMP, Md3eStyle.ROLE_ON_SURFACE)
+        KoraLayout.setWeight(ctx, tId, 1.0f)
+        if self.existing != null:
+            IconButton.create(ctx, Symbol.DELETE, IconButton.VARIANT_TONAL, Md3eStyle.SIZE_S, IconButton.WIDTH_DEFAULT, false, true, "Delete", || => {
+                self.deleteClicked()
+            })
+
+    fn stripFieldBorder(tfId: i32) -> void:
+        if tfId < 0 || !ctx.pool.isValid(tfId):
+            return
+        val del = ctx.pool.getDelegate(tfId) as KoraTextFieldDelegate
+        if del == null:
+            return
+        val cf = PorterDuffColorFilter(0, PorterDuffMode.CLEAR)
+        if del.borderPaint != null:
+            del.borderPaint.setColorFilter(cf)
+        if del.indicatorPaint != null:
+            del.indicatorPaint.setColorFilter(cf)
+
+    fn buildPlainFields(tSt: TextFieldState, bSt: TextFieldState) -> void:
+        val tId = TextField.tonalConnected(ctx, tSt, 0, 2, -2.0f, 20.0f, 6.0f)
+        self.stripFieldBorder(tId)
+        val bId = TextField.tonalConnected(ctx, bSt, 1, 2, -2.0f, 20.0f, 6.0f)
+        self.stripFieldBorder(bId)
+
+    fn buildPlainActions(ru: bool) -> void:
+        val cancelLbl = ru ? "Отмена" : "Cancel"
+        val saveLbl = ru ? "Сохранить" : "Save"
+        Button.create(ctx, cancelLbl, Button.VARIANT_TEXT, Md3eStyle.SIZE_S, -1, -1, Button.SHAPE_ROUND, true, || => {
+            self.dismiss()
+        })
+        Button.create(ctx, saveLbl, Button.VARIANT_FILLED, Md3eStyle.SIZE_S, Symbol.CHECK, -1, Button.SHAPE_ROUND, true, || => {
+            self.saveClicked()
+        })
+
+    fn saveClicked() -> void:
+        val title = self.titleState != null ? self.titleState.getValue().trim() : ""
+        val body = self.bodyState != null ? self.bodyState.getValue().trim() : ""
+        val ru = I18n.isRuCtx(ctx.androidContext)
+        if title.isEmpty() && body.isEmpty():
+            if self.bodyState != null:
+                val err = ru ? "Добавь заголовок или текст" : "Add a title or note text"
+                self.bodyState.setError(err)
+            return
+        self.dismiss()
+        if self.cb != null:
+            self.cb.onPlainNoteSaved(title, body, self.existing)

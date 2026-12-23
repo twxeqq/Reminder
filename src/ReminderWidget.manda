@@ -16,6 +16,7 @@ object WidgetConst:
     const EXTRA_WIDGET_ACTION: String = "widget_action"
     const VALUE_NEW_REMINDER: String = "new_reminder"
     const VALUE_NEW_NOTE: String = "new_note"
+    const VALUE_OPEN_FAB_MENU: String = "open_fab_menu"
     const MIDNIGHT_REQ_CODE: i32 = 888009
     const OPEN_APP_REQ_CODE: i32 = 888010
     const ADD_MENU_REQ_CODE: i32 = 888011
@@ -187,8 +188,9 @@ class ReminderWidgetProvider extends AppWidgetProvider:
         rv.setOnClickPendingIntent(rootId, openPi)
 
         val addIntent = Intent()
-        addIntent.setClassName(ctx, "com.myworks.reminder.WidgetAddActivity")
-        addIntent.setFlags((Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP))
+        addIntent.setClassName(ctx, "com.myworks.reminder.MainActivity")
+        addIntent.setFlags((Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP))
+        addIntent.putExtra(WidgetConst.EXTRA_WIDGET_ACTION, WidgetConst.VALUE_OPEN_FAB_MENU)
         val addPi = PendingIntent.getActivity(ctx, WidgetConst.ADD_MENU_REQ_CODE, addIntent, piFlags)
         rv.setOnClickPendingIntent(addBtnId, addPi)
 

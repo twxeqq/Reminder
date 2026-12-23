@@ -1,100 +1,1137 @@
 package com.myworks.reminder
 
 import android.app.Activity
-import android.content: Intent, pm.PackageManager
-import android.graphics.Paint
+import android.content: Context, Intent, pm.PackageManager, res.Configuration
+import android.graphics: Canvas, LinearGradient, Paint, Shader
 import android.net.Uri
-import android.os: Build$VERSION as BuildVersion, Bundle, Handler, Looper
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.os.`Build$VERSION` as BuildVersion
 import android.provider.Settings
-import android.text.TextUtils$TruncateAt as TruncateAt
-import android.view: Gravity, View, ViewGroup$LayoutParams as VgLp, Window, WindowInsets$Type as InsetsType, WindowInsetsController
-import android.widget: FrameLayout, FrameLayout$LayoutParams as FrameLp, LinearLayout, LinearLayout$LayoutParams as LinLp, ScrollView, TextView, Toast
-import java.lang: String as JString, System
-import java.util: ArrayList, Calendar
+import android.view.View
+import android.view.`View$OnApplyWindowInsetsListener` as OnApplyWindowInsetsListener
+import android.view.Window
+import android.view.WindowInsets
+import android.view.`WindowInsets$Type` as WindowInsetsType
+import android.view.WindowInsetsAnimation
+import android.view.`WindowInsetsAnimation$Bounds` as WindowInsetsAnimationBounds
+import android.view.`WindowInsetsAnimation$Callback` as WindowInsetsAnimationCallback
+import android.view.WindowInsetsController
+import android.view.inputmethod.InputMethodManager
+import android.widget.Toast
+import java.lang: Class, Integer, Math, System
+import java.lang.reflect: InvocationHandler, Method, Proxy
+import java.util: ArrayList, Calendar, List
+import kora:
+    core: HeightBounds, KoraContext, KoraHostView, NodeDelegate, NodePool, Size2i, WidthBounds
+    gfx.Symbol
+    layout: KoraLayout, KoraScroll, NavTransitionHost
+    md3e:
+        Button, Card, Checkbox, FabMenu, FabMenuDelegate, Icon
+        IconButton, Md3eStyle, NavIndexCallback, Surface
+        Text, TimePicker, TimePickerDialog, TimePickerDialogDelegate, TimeSelectCallback
+    tokens: ColorArgb, DynamicColor
+
+class SystemBarSyncRunnable implements Runnable:
+    var owner: MainActivity = null
+
+    init(act: MainActivity):
+        self.owner = act
+
+    override fn run():
+        if self.owner != null:
+            self.owner.syncSystemBars()
+
+class PredictiveBackProxy implements InvocationHandler:
+    var owner: MainActivity = null
+
+    init(act: MainActivity):
+        self.owner = act
+
+    override fn invoke(proxy: Object, method: Method, args: [Object]) -> Object:
+        if self.owner == null || method == null:
+            return null
+        val name = method.getName()
+        if name.equals("hashCode"):
+            return System.identityHashCode(proxy)
+        if name.equals("equals"):
+            return (args != null && args.length > 0 && proxy == args[0])
+        if name.equals("toString"):
+            return "ReminderPredictiveBackProxy"
+        if name.equals("onBackInvoked"):
+            if !self.owner.onBackNavigate():
+                self.owner.finish()
+        return null
+
+# Soft bottom gradient scrim behind FloatingNavigationBar so scrolled cards fade smoothly
+class BottomFadeScrimDelegate implements NodeDelegate:
+    var paint: Paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    var lastBg: i32 = 0
+    var lastH: f32 = -1.0f
+
+    init():
+        paint.setStyle(Paint.Style.FILL)
+
+    fn rebuildShader(bg: i32, h: f32) -> void:
+        lastBg = bg
+        lastH = h
+        val colors = [ColorArgb.withAlpha(bg, 0.0f), ColorArgb.withAlpha(bg, 0.94f), bg]
+        val stops = [0.0f, 0.40f, 1.0f]
+        paint.setShader(LinearGradient(0.0f, 0.0f, 0.0f, h, colors, stops, Shader.TileMode.CLAMP))
+
+    @kora_measure
+    override fn onMeasure(ctx: KoraContext, nodeId: i32, wBounds: i64, hBounds: i64) -> i64:
+        val wMax = wBounds as i32
+        val hMax = hBounds as i32
+        val w = wMax < 1073741823 ? wMax : (ctx.dp(360.0f) as i32)
+        val h = hMax < 1073741823 ? hMax : (ctx.dp(104.0f) as i32)
+        return Size2i.of(w, h)
+
+    override fn onLayout(ctx: KoraContext, nodeId: i32, w: i32, h: i32) -> void:
+        return
+
+    @kora_draw
+    override fn onDraw(ctx: KoraContext, nodeId: i32, canvas: Canvas, w: f32, h: f32) -> void:
+        if canvas == null || w <= 0.0f || h <= 0.0f:
+            return
+        val bg = ctx.colors.background
+        if bg != lastBg || Math.abs(h - lastH) > 0.5f:
+            rebuildShader(bg, h)
+        canvas.drawRect(0.0f, 0.0f, w, h, paint)
+
+    override fn onTouch(ctx: KoraContext, nodeId: i32, action: i32, x: f32, y: f32, rawX: f32, rawY: f32) -> bool = false
+
+    override fn onClick(ctx: KoraContext, nodeId: i32) -> void:
+        return
+
+    @kora_frame_hot
+    override fn onTick(ctx: KoraContext, nodeId: i32, dtSec: f32) -> bool = false
+
+    override fn onDetach(ctx: KoraContext, nodeId: i32) -> void:
+        return
+
+# Full-screen scrim synced to FabMenu expandProgress, rendered over content and nav bar
+class FabScrimDelegate implements NodeDelegate:
+    var activity: MainActivity
+    var paint: Paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    var downOnScrim: bool = false
+
+    init(activity: MainActivity):
+        self.activity = activity
+        paint.setStyle(Paint.Style.FILL)
+
+    fn fabDel(ctx: KoraContext) -> FabMenuDelegate:
+        if activity == null || activity.fabMenuId < 0 || ctx == null:
+            return null
+        return ctx.pool.getDelegate(activity.fabMenuId) as FabMenuDelegate
+
+    @kora_measure
+    override fn onMeasure(ctx: KoraContext, nodeId: i32, wBounds: i64, hBounds: i64) -> i64:
+        val wMax = wBounds as i32
+        val hMax = hBounds as i32
+        val w = wMax < 1073741823 ? wMax : (ctx.dp(360.0f) as i32)
+        val h = hMax < 1073741823 ? hMax : (ctx.dp(780.0f) as i32)
+        return Size2i.of(w, h)
+
+    override fn onLayout(ctx: KoraContext, nodeId: i32, w: i32, h: i32) -> void:
+        return
+
+    @kora_draw
+    override fn onDraw(ctx: KoraContext, nodeId: i32, canvas: Canvas, w: f32, h: f32) -> void:
+        if canvas == null || w <= 0.0f || h <= 0.0f:
+            return
+        val del = fabDel(ctx)
+        if del == null:
+            if ctx.pool.hasFlag(nodeId, NodePool.NF_INTERACTIVE):
+                ctx.pool.setFlag(nodeId, NodePool.NF_INTERACTIVE, false)
+            return
+        var p = del.expandProgress
+        val open = del.expanded || p > 0.05f
+        if ctx.pool.hasFlag(nodeId, NodePool.NF_INTERACTIVE) != open:
+            ctx.pool.setFlag(nodeId, NodePool.NF_INTERACTIVE, open)
+        if p <= 0.005f:
+            return
+        if p > 1.0f:
+            p = 1.0f
+        val maxAlpha = ctx.dark ? 0.58f : 0.38f
+        paint.setColor(ColorArgb.withAlpha(ctx.colors.scrim, maxAlpha * p))
+        canvas.drawRect(0.0f, 0.0f, w, h, paint)
+
+    override fn onTouch(ctx: KoraContext, nodeId: i32, action: i32, x: f32, y: f32, rawX: f32, rawY: f32) -> bool:
+        val del = fabDel(ctx)
+        val open = del != null && (del.expanded || del.expandProgress > 0.05f)
+        if action == 0:
+            if open:
+                downOnScrim = true
+                return true
+            downOnScrim = false
+            return false
+        if action == 1:
+            if downOnScrim:
+                downOnScrim = false
+                if del != null:
+                    FabMenu.setExpanded(ctx, activity.fabMenuId, false)
+                    ctx.markDirty(nodeId, NodePool.DF_DRAW)
+                    ctx.requestFrame()
+                return true
+            return false
+        if action == 3:
+            if downOnScrim:
+                downOnScrim = false
+                return true
+            return false
+        return downOnScrim
+
+    override fn onClick(ctx: KoraContext, nodeId: i32) -> void:
+        return
+
+    @kora_frame_hot
+    override fn onTick(ctx: KoraContext, nodeId: i32, dtSec: f32) -> bool = false
+
+    override fn onDetach(ctx: KoraContext, nodeId: i32) -> void:
+        downOnScrim = false
+
+class MainNavListener implements NavIndexCallback:
+    var owner: MainActivity
+
+    init(owner: MainActivity):
+        self.owner = owner
+
+    override fn onSelected(index: i32) -> void:
+        if owner != null:
+            owner.switchTab(index)
+
+class MainTimeListener implements TimeSelectCallback:
+    var owner: MainActivity
+
+    init(owner: MainActivity):
+        self.owner = owner
+
+    override fn onTimeChanged(hour24: i32, minute: i32) -> void:
+        if owner != null:
+            owner.onTimeConfirmed(hour24, minute)
+
+class ReminderInsetsListener implements OnApplyWindowInsetsListener:
+    var owner: MainActivity
+
+    init(owner: MainActivity):
+        self.owner = owner
+
+    override fn onApplyWindowInsets(v: View, insets: WindowInsets) -> WindowInsets:
+        if owner != null:
+            owner.onWindowInsetsApplied(v, insets)
+        return insets
+
+class ReminderImeAnimCallback extends WindowInsetsAnimationCallback:
+    var owner: MainActivity
+
+    init(owner: MainActivity):
+        super(WindowInsetsAnimationCallback.DISPATCH_MODE_CONTINUE_ON_SUBTREE)
+        self.owner = owner
+
+    override fn onPrepare(animation: WindowInsetsAnimation) -> void:
+        if owner != null && animation != null:
+            owner.onImeAnimPrepare(animation.getTypeMask())
+
+    override fn onStart(animation: WindowInsetsAnimation, bounds: WindowInsetsAnimationBounds) -> WindowInsetsAnimationBounds:
+        if owner != null && animation != null && bounds != null:
+            owner.onImeAnimStart(animation.getTypeMask(), bounds)
+        return bounds
+
+    override fn onProgress(insets: WindowInsets, runningAnimations: List) -> WindowInsets:
+        if owner != null && insets != null:
+            owner.onImeAnimProgress(insets, runningAnimations)
+        return insets
+
+    override fn onEnd(animation: WindowInsetsAnimation) -> void:
+        if owner != null && animation != null:
+            owner.onImeAnimEnd(animation.getTypeMask())
+
+class ReminderRootDelegate implements NodeDelegate:
+    var activity: MainActivity
+
+    init(activity: MainActivity):
+        self.activity = activity
+
+    fn placeChild(ctx: KoraContext, id: i32, x: i32, y: i32, w: i32, h: i32) -> void:
+        if id < 0 || !ctx.pool.isValid(id):
+            return
+        val p = ctx.pool
+        val sw = w > 0 ? w : 1
+        val sh = h > 0 ? h : 1
+        p.x[id] = x as f32
+        p.y[id] = y as f32
+        Md3eStyle.layoutChild(ctx, id, sw, sh)
+
+    fn computeImeProg(ctx: KoraContext, imeB: i32) -> f32:
+        val minRef = ctx.dp(200.0f)
+        val fullRef = activity.lastFullImeBottom as f32
+        val ref = fullRef > minRef ? fullRef : ctx.dp(280.0f)
+        var p = (imeB as f32) / ref
+        if p < 0.0f:
+            p = 0.0f
+        elif p > 1.0f:
+            p = 1.0f
+        return p
+
+    @kora_measure
+    override fn onMeasure(ctx: KoraContext, nodeId: i32, wBounds: i64, hBounds: i64) -> i64:
+        val wMax = wBounds as i32
+        val hMax = hBounds as i32
+        val w = wMax < 1073741823 ? wMax : (ctx.dp(360.0f) as i32)
+        val h = hMax < 1073741823 ? hMax : (ctx.dp(780.0f) as i32)
+        val topPad = ctx.pool.padT[nodeId] as i32
+        val sysB = activity.sysBottom
+        val imeB = activity.effectiveImeBottom()
+        val imeProg = computeImeProg(ctx, imeB)
+        # Keep mainCol steady behind modal sheets so IME frames never re-measure cards or twitch backdrop blur
+        val mainH = h - topPad
+
+        if activity.mainColId >= 0:
+            Md3eStyle.measureChild(ctx, activity.mainColId, WidthBounds.exact(w), HeightBounds.exact(mainH > 0 ? mainH : 1))
+        if activity.navBarId >= 0:
+            Md3eStyle.measureChild(ctx, activity.navBarId, WidthBounds.atMost(w - (ctx.dp(24.0f) as i32)), HeightBounds.atMost(ctx.dp(88.0f) as i32))
+        val navH = activity.navBarId >= 0 ? (ctx.pool.measuredH[activity.navBarId] as i32) : 0
+        if activity.navScrimId >= 0:
+            val sh = navH + sysB + (ctx.dp(48.0f) as i32)
+            Md3eStyle.measureChild(ctx, activity.navScrimId, WidthBounds.exact(w), HeightBounds.exact(sh))
+        if activity.fabScrimId >= 0:
+            Md3eStyle.measureChild(ctx, activity.fabScrimId, WidthBounds.exact(w), HeightBounds.exact(h))
+        if activity.fabMenuId >= 0:
+            val fw = w - (ctx.dp(16.0f) as i32)
+            val fh = h - topPad - navH - sysB - (ctx.dp(24.0f) as i32)
+            Md3eStyle.measureChild(ctx, activity.fabMenuId, WidthBounds.exact(fw > 0 ? fw : 1), HeightBounds.exact(fh > 0 ? fh : 1))
+        val rawSheetH = h - imeB
+        val safeSheetH = rawSheetH > 0 ? rawSheetH : 1
+        if activity.noteSheet != null:
+            activity.noteSheet.updateImeExpansion(imeProg, safeSheetH, topPad)
+        if activity.plainSheet != null:
+            activity.plainSheet.updateImeExpansion(imeProg, safeSheetH, topPad)
+        if activity.langSheetId >= 0:
+            Md3eStyle.measureChild(ctx, activity.langSheetId, WidthBounds.exact(w), HeightBounds.exact(h))
+        if activity.noteSheetId >= 0:
+            Md3eStyle.measureChild(ctx, activity.noteSheetId, WidthBounds.exact(w), HeightBounds.exact(safeSheetH))
+        if activity.plainSheetId >= 0:
+            Md3eStyle.measureChild(ctx, activity.plainSheetId, WidthBounds.exact(w), HeightBounds.exact(safeSheetH))
+        if activity.dateDialogId >= 0:
+            Md3eStyle.measureChild(ctx, activity.dateDialogId, WidthBounds.exact(w), HeightBounds.exact(h))
+        if activity.timeDialogId >= 0:
+            Md3eStyle.measureChild(ctx, activity.timeDialogId, WidthBounds.exact(w), HeightBounds.exact(h))
+        return Size2i.of(w, h)
+
+    override fn onLayout(ctx: KoraContext, nodeId: i32, w: i32, h: i32) -> void:
+        val p = ctx.pool
+        val topPad = p.padT[nodeId] as i32
+        val sysB = activity.sysBottom
+        val imeB = activity.effectiveImeBottom()
+        val imeProg = computeImeProg(ctx, imeB)
+
+        val mainH = h - topPad
+        if activity.mainColId >= 0:
+            placeChild(ctx, activity.mainColId, 0, topPad, w, mainH > 0 ? mainH : 1)
+
+        val navH = activity.navBarId >= 0 ? (p.measuredH[activity.navBarId] as i32) : 0
+        val hideThresh = sysB + navH + (ctx.dp(96.0f) as i32)
+        val chromeVis = imeB < hideThresh
+        val fabDel = activity.fabMenuId >= 0 ? (p.getDelegate(activity.fabMenuId) as FabMenuDelegate) : null
+        val fabExpanded = fabDel != null && (fabDel.expanded || fabDel.expandProgress > 0.005f)
+        val fabVis = fabExpanded || chromeVis
+        val fabShift = fabExpanded ? 0 : imeB
+
+        if activity.navScrimId >= 0:
+            p.setFlag(activity.navScrimId, NodePool.NF_VISIBLE, chromeVis)
+            if chromeVis:
+                val sh = navH + sysB + (ctx.dp(48.0f) as i32)
+                placeChild(ctx, activity.navScrimId, 0, (h - sh) + imeB, w, sh)
+        if activity.navBarId >= 0:
+            p.setFlag(activity.navBarId, NodePool.NF_VISIBLE, chromeVis)
+            if chromeVis:
+                val nw = p.measuredW[activity.navBarId] as i32
+                val nh = p.measuredH[activity.navBarId] as i32
+                placeChild(ctx, activity.navBarId, (w - nw) / 2, ((h - nh) - sysB - (ctx.dp(12.0f) as i32)) + imeB, nw, nh)
+        val fabScrimHit = fabDel != null && (fabDel.expanded || fabDel.expandProgress > 0.05f)
+        if activity.fabScrimId >= 0:
+            p.setFlag(activity.fabScrimId, NodePool.NF_VISIBLE, fabVis)
+            p.setFlag(activity.fabScrimId, NodePool.NF_INTERACTIVE, fabScrimHit)
+            p.alpha[activity.fabScrimId] = 1.0f
+            if fabVis:
+                placeChild(ctx, activity.fabScrimId, 0, 0, w, h)
+        if activity.fabMenuId >= 0:
+            p.setFlag(activity.fabMenuId, NodePool.NF_VISIBLE, fabVis)
+            p.alpha[activity.fabMenuId] = 1.0f
+            if fabVis:
+                val fw = w - (ctx.dp(16.0f) as i32)
+                val fh = h - topPad - navH - sysB - (ctx.dp(24.0f) as i32)
+                placeChild(ctx, activity.fabMenuId, 0, topPad + fabShift, fw > 0 ? fw : 1, fh > 0 ? fh : 1)
+
+        val rawSheetH = h - imeB
+        val safeSheetH = rawSheetH > 0 ? rawSheetH : 1
+        if activity.noteSheet != null:
+            activity.noteSheet.updateImeExpansion(imeProg, safeSheetH, topPad)
+        if activity.plainSheet != null:
+            activity.plainSheet.updateImeExpansion(imeProg, safeSheetH, topPad)
+        if activity.langSheetId >= 0:
+            placeChild(ctx, activity.langSheetId, 0, 0, w, h)
+        if activity.noteSheetId >= 0:
+            placeChild(ctx, activity.noteSheetId, 0, 0, w, safeSheetH)
+        if activity.plainSheetId >= 0:
+            placeChild(ctx, activity.plainSheetId, 0, 0, w, safeSheetH)
+        if activity.dateDialogId >= 0:
+            placeChild(ctx, activity.dateDialogId, 0, 0, w, h)
+        if activity.timeDialogId >= 0:
+            placeChild(ctx, activity.timeDialogId, 0, 0, w, h)
+
+    @kora_draw
+    override fn onDraw(ctx: KoraContext, nodeId: i32, canvas: Canvas, w: f32, h: f32) -> void:
+        if canvas != null:
+            canvas.drawColor(ctx.colors.background)
+
+    override fn onTouch(ctx: KoraContext, nodeId: i32, action: i32, x: f32, y: f32, rawX: f32, rawY: f32) -> bool = false
+
+    override fn onClick(ctx: KoraContext, nodeId: i32) -> void:
+        return
+
+    @kora_frame_hot
+    override fn onTick(ctx: KoraContext, nodeId: i32, dtSec: f32) -> bool = false
+
+    override fn onDetach(ctx: KoraContext, nodeId: i32) -> void:
+        return
 
 @activity(launcher=true, exported=true)
-class MainActivity extends Activity implements NoteSheetCallback, PlainNoteSheetCallback, LanguageSheetCallback:
-    theme: Md3Theme = null
-    store: NotesStore = null
-    cleanupHandler: Handler = null
-    activeTab: i32 = 0
+class MainActivity extends Activity implements ReminderEditorCallback, PlainNoteEditorCallback, LangSheetCallback, KoraDatePickedCallback:
+    var koraCtx: KoraContext = null
+    var hostView: KoraHostView = null
+    var backCallbackObj: Object = null
+    var backDispatcherObj: Object = null
 
-    headerWrap: LinearLayout = null
-    headerTitle: TextView = null
-    headerSub: TextView = null
-    langBtn: TextView = null
-    testBellBtn: FrameLayout = null
-    countBadge: TextView = null
+    var store: NotesStore = null
+    var cleanupHandler: Handler = null
+    var uiHandler: Handler = null
+    var widgetOpenRunnable: Runnable = null
+    var pendingPickerRunnable: Runnable = null
+    var pendingPickerKind: i32 = 0
+    var pendingPickerDateKey: String = ""
+    var pendingPickerMinutes: i32 = 0
+    var imeAutoOpenRunnable: Runnable = null
+    var imeAutoOpenTarget: i32 = 0
+    var imeAutoOpenRetries: i32 = 0
+    var imeAutoOpenCheckSheetOpen: bool = false
+    var imeAutoOpenGen: i32 = 0
+    var sysLeft: i32 = 0
+    var sysTop: i32 = 0
+    var sysRight: i32 = 0
+    var sysBottom: i32 = 0
+    var animatedImeBottom: i32 = 0
+    var imeTargetBottom: i32 = 0
+    var lastFullImeBottom: i32 = 0
+    var imeAnimating: bool = false
+    var activeTab: i32 = 0
+    var permMode: i32 = 0
 
-    permBanner: LinearLayout = null
-    permMsg: TextView = null
-    permBtn: TextView = null
-    permMode: i32 = 0
+    var rootId: i32 = -1
+    var mainColId: i32 = -1
+    var headerHostId: i32 = -1
+    var bannerHostId: i32 = -1
+    var navHostId: i32 = -1
+    var page0ScrollId: i32 = -1
+    var page1ScrollId: i32 = -1
+    var remListHostId: i32 = -1
+    var plainListHostId: i32 = -1
+    var navScrimId: i32 = -1
+    var navBarId: i32 = -1
+    var navBarDel: DraggableNavBarDelegate = null
+    var fabScrimId: i32 = -1
+    var fabMenuId: i32 = -1
 
-    notesPage: FrameLayout = null
-    notesList: LinearLayout = null
-    emptyState: LinearLayout = null
-    emptyTitle: TextView = null
-    emptyHint: TextView = null
+    var langSheet: KoraLangSheet = null
+    var noteSheet: KoraNoteSheet = null
+    var plainSheet: KoraPlainNoteSheet = null
+    var datePicker: KoraDatePicker = null
 
-    plainNotesPage: FrameLayout = null
-    plainNotesList: LinearLayout = null
-    plainEmptyState: LinearLayout = null
-    plainEmptyTitle: TextView = null
-    plainEmptyHint: TextView = null
-
-    navBar: LinearLayout = null
-    fabBtn: FrameLayout = null
-    tab0PillBg: View = null
-    tab0Icon: Md3IconView = null
-    tab0Text: TextView = null
-    tab1PillBg: View = null
-    tab1Icon: Md3IconView = null
-    tab1Text: TextView = null
+    var langSheetId: i32 = -1
+    var noteSheetId: i32 = -1
+    var plainSheetId: i32 = -1
+    var dateDialogId: i32 = -1
+    var timeDialogId: i32 = -1
 
     init():
         super()
 
-    override fn onCreate(savedInstanceState: Bundle) -> void:
+    override fn onCreate(savedInstanceState: Bundle):
         self.requestWindowFeature(Window.FEATURE_NO_TITLE)
         super.onCreate(savedInstanceState)
-
-        self.theme = Md3Theme(self)
+        val ab = self.getActionBar()
+        if ab != null:
+            ab.hide()
         self.store = NotesStore(self)
         self.cleanupHandler = Handler(Looper.getMainLooper())
+        self.uiHandler = Handler(Looper.getMainLooper())
         ReminderScheduler.ensureChannel(self)
-
         if savedInstanceState != null:
             self.activeTab = savedInstanceState.getInt("active_tab", 0)
         val launchIntent = self.getIntent()
         if launchIntent != null:
             val fromNotif = launchIntent.getStringExtra(ReminderConst.EXTRA_OPEN_DATE)
-            if fromNotif != null and fromNotif.length() == 10:
+            if fromNotif != null && fromNotif.length() == 10:
                 self.activeTab = 0
 
-        self.buildUi()
-        self.setupSystemBars()
-        self.maybeRequestNotificationPermission()
-        self.syncTabVisibilityImmediate()
-        self.refreshAll()
-        self.handleWidgetIntent(launchIntent)
-        ReminderWidgetProvider.updateAll(self)
+        val win = self.getWindow()
+        if win != null:
+            win.setDecorFitsSystemWindows(false)
+            win.setStatusBarColor(0)
+            win.setNavigationBarColor(0)
+            win.setStatusBarContrastEnforced(false)
+            win.setNavigationBarContrastEnforced(false)
 
-    override fn onSaveInstanceState(outState: Bundle) -> void:
+        val isDark = self.isSystemDark()
+        val ctx = KoraContext(self)
+        ctx.setDark(isDark)
+        ctx.setColors(DynamicColor.systemScheme(self, isDark))
+        ctx.onThemeChanged(SystemBarSyncRunnable(self))
+        self.koraCtx = ctx
+
+        val hv = KoraHostView(self)
+        hv.autoDisposeOnDetach = false
+        hv.bindContext(ctx)
+        self.hostView = hv
+
+        val rId = self.onCreateUi(ctx)
+        hv.mountRoot(rId)
+        self.setContentView(hv)
+        self.syncSystemBars()
+        self.registerPredictiveBack()
+
+        self.maybeRequestNotificationPermission()
+        ReminderWidgetProvider.updateAll(self)
+        self.handleWidgetIntent(launchIntent)
+
+    fn isSystemDark() -> bool:
+        val res = self.getResources()
+        if res == null:
+            return false
+        val cfg = res.getConfiguration()
+        if cfg == null:
+            return false
+        return ((cfg.uiMode & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES)
+
+    fn syncSystemBars() -> void:
+        val win = self.getWindow()
+        if win == null:
+            return
+        try:
+            if win.getDecorView() == null:
+                return
+            val ctrl = win.getInsetsController()
+            if ctrl == null:
+                return
+            val dark = self.koraCtx != null ? self.koraCtx.dark : self.isSystemDark()
+            val lightBars = !dark
+            val mask = (WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS)
+            ctrl.setSystemBarsAppearance(lightBars ? mask : 0, mask)
+        catch e:
+            return
+
+    fn registerPredictiveBack() -> void:
+        if BuildVersion.SDK_INT >= 34:
+            try:
+                val cbCls = Class.forName("android.window.OnBackAnimationCallback")
+                val ifaceCls = Class.forName("android.window.OnBackInvokedCallback")
+                val ifaces = [Class; 1]
+                ifaces[0] = cbCls
+                val proxy = Proxy.newProxyInstance(cbCls.getClassLoader(), ifaces, PredictiveBackProxy(self))
+                val emptyTypes = [Class; 0]
+                val emptyArgs = [Object; 0]
+                val getDisp = self.getClass().getMethod("getOnBackInvokedDispatcher", emptyTypes)
+                val dispatcher = getDisp.invoke(self, emptyArgs)
+                if dispatcher != null && proxy != null:
+                    val regParams = [Class; 2]
+                    regParams[0] = Integer.TYPE
+                    regParams[1] = ifaceCls
+                    val regMethod = dispatcher.getClass().getMethod("registerOnBackInvokedCallback", regParams)
+                    val regArgs = [Object; 2]
+                    regArgs[0] = Integer.valueOf(0)
+                    regArgs[1] = proxy
+                    regMethod.invoke(dispatcher, regArgs)
+                    self.backDispatcherObj = dispatcher
+                    self.backCallbackObj = proxy
+            catch e:
+                self.backDispatcherObj = null
+                self.backCallbackObj = null
+
+    fn unregisterPredictiveBack() -> void:
+        if self.backDispatcherObj != null && self.backCallbackObj != null:
+            try:
+                val ifaceCls = Class.forName("android.window.OnBackInvokedCallback")
+                val params = [Class; 1]
+                params[0] = ifaceCls
+                val m = self.backDispatcherObj.getClass().getMethod("unregisterOnBackInvokedCallback", params)
+                val args = [Object; 1]
+                args[0] = self.backCallbackObj
+                m.invoke(self.backDispatcherObj, args)
+            catch e:
+                self.backDispatcherObj = null
+        self.backDispatcherObj = null
+        self.backCallbackObj = null
+
+    fn onCreateUi(ctx: KoraContext) -> i32:
+        val prev = KoraContext.setActive(ctx)
+        defer KoraContext.setActive(prev)
+        val p = ctx.pool
+
+        val rId = p.alloc(NodePool.NK_OVERLAY)
+        p.setDelegate(rId, ReminderRootDelegate(self))
+        self.rootId = rId
+
+        ctx.pushParent(rId)
+        val mainCol = KoraLayout.column(ctx, 0.0f, 0.0f, NodePool.AL_STRETCH, || => {
+            self.buildMainColChildren(ctx)
+        })
+        self.mainColId = mainCol
+
+        # Soft gradient fade scrim + 2026 Wrapped FloatingNavigationBar
+        val scId = p.alloc(NodePool.NK_CUSTOM)
+        p.setDelegate(scId, BottomFadeScrimDelegate())
+        ctx.attachToParent(scId)
+        self.navScrimId = scId
+
+        val ru = I18n.isRuCtx(self)
+        val lbl0 = ru ? "Напоминания" : "Reminders"
+        val lbl1 = ru ? "Заметки" : "Notes"
+        val nDel = DraggableNavBarDelegate(lbl0, lbl1, Symbol.FORMAT_LIST_BULLETED, Symbol.DESCRIPTION, self.activeTab, MainNavListener(self))
+        val nbId = p.alloc(NodePool.NK_CUSTOM)
+        p.setDelegate(nbId, nDel)
+        p.setFlag(nbId, (NodePool.NF_INTERACTIVE | NodePool.NF_CLICKABLE), true)
+        ctx.attachToParent(nbId)
+        self.navBarId = nbId
+        self.navBarDel = nDel
+
+        # Full-screen scrim under FabMenu and above content + nav bar
+        val fsId = p.alloc(NodePool.NK_CUSTOM)
+        p.setDelegate(fsId, FabScrimDelegate(self))
+        ctx.attachToParent(fsId)
+        self.fabScrimId = fsId
+
+        # Official MD3 Expressive FAB Menu (disable built-in clipped 0.24 scrim)
+        self.fabMenuId = FabMenu.create(ctx, false, Symbol.ADD, || => {
+            self.buildFabMenuItems(ctx, ru)
+        })
+        val fabDel = p.getDelegate(self.fabMenuId) as FabMenuDelegate
+        if fabDel != null:
+            fabDel.showScrim = false
+
+        # Overlays (blur targets mainCol for modern glass depth)
+        self.langSheet = KoraLangSheet(ctx, self)
+        self.langSheetId = self.langSheet.attach(mainCol)
+
+        self.noteSheet = KoraNoteSheet(ctx, self)
+        val onNoteUserDismiss: Runnable = || => {
+            self.cancelPendingPicker()
+            self.cancelImeAutoOpen()
+        }
+        self.noteSheet.onUserDismiss = onNoteUserDismiss
+        val onNoteCancelIme: Runnable = || => {
+            self.cancelImeAutoOpen()
+        }
+        self.noteSheet.onCancelIme = onNoteCancelIme
+        self.noteSheetId = self.noteSheet.attach(mainCol)
+
+        self.plainSheet = KoraPlainNoteSheet(ctx, self)
+        val onPlainCancelIme: Runnable = || => {
+            self.cancelImeAutoOpen()
+        }
+        self.plainSheet.onCancelIme = onPlainCancelIme
+        self.plainSheetId = self.plainSheet.attach(mainCol)
+
+        self.datePicker = KoraDatePicker(ctx, self)
+        val onDateDismiss: Runnable = || => {
+            self.onDatePickerClosed()
+        }
+        self.datePicker.onDismiss = onDateDismiss
+        self.dateDialogId = self.datePicker.attachDialog()
+
+        # 2026 Wrapped Scroll Time Picker (MODE_SCROLL default + DIAL + INPUT toggle, 24-hour)
+        val nowMin = DateUtils.currentMinutesOfDay()
+        val timeTitle = ru ? "Выбор времени" : "Select time"
+        val okLbl = ru ? "ОК" : "OK"
+        val cancelLbl = ru ? "Отмена" : "Cancel"
+        val onTimeDismiss: Runnable = || => {
+            self.onTimePickerClosed()
+        }
+        self.timeDialogId = TimePickerDialog.create(
+            ctx,
+            timeTitle,
+            TimePicker.MODE_SCROLL,
+            nowMin / 60,
+            nowMin % 60,
+            true,
+            okLbl,
+            cancelLbl,
+            MainTimeListener(self),
+            onTimeDismiss
+        )
+
+        ctx.popParent()
+
+        if self.hostView != null:
+            self.installInsetTracking(self.hostView)
+
+        self.refreshAll()
+        return rId
+
+    fn installInsetTracking(hv: KoraHostView) -> void:
+        if hv == null:
+            return
+        hv.setOnApplyWindowInsetsListener(ReminderInsetsListener(self))
+        if BuildVersion.SDK_INT >= 30:
+            hv.setWindowInsetsAnimationCallback(ReminderImeAnimCallback(self))
+        hv.requestApplyInsets()
+
+    fn effectiveImeBottom() -> i32:
+        return self.animatedImeBottom > 0 ? self.animatedImeBottom : 0
+
+    fn requestRootRelayout(immediate: bool) -> void:
+        val ctx = self.koraCtx
+        if ctx == null || ctx.isDisposed || self.rootId < 0 || !ctx.pool.isValid(self.rootId):
+            return
+        ctx.markDirty(self.rootId, (NodePool.DF_MEASURE | NodePool.DF_LAYOUT | NodePool.DF_DRAW))
+        val hv = self.hostView
+        if immediate && hv != null && !hv.isInLayout():
+            hv.requestLayout()
+            hv.invalidate()
+        else:
+            ctx.requestFrame()
+
+    fn onWindowInsetsApplied(v: View, insets: WindowInsets) -> void:
+        val ctx = self.koraCtx
+        if ctx == null || ctx.isDisposed || self.rootId < 0 || !ctx.pool.isValid(self.rootId) || insets == null:
+            return
+        val sys = insets.getInsets(WindowInsetsType.systemBars())
+        val ime = insets.getInsets(WindowInsetsType.ime())
+        val sL = sys != null ? sys.left : 0
+        val sT = sys != null ? sys.top : 0
+        val sR = sys != null ? sys.right : 0
+        val sB = sys != null ? sys.bottom : 0
+        val imeB = (ime != null && ime.bottom > 0) ? ime.bottom : 0
+
+        val sysChanged = (sL != self.sysLeft || sT != self.sysTop || sR != self.sysRight || sB != self.sysBottom)
+        self.sysLeft = sL
+        self.sysTop = sT
+        self.sysRight = sR
+        self.sysBottom = sB
+        ctx.pool.setPadding(self.rootId, sL as f32, sT as f32, sR as f32, sB as f32)
+
+        if imeB > self.sysBottom + (ctx.dp(120.0f) as i32):
+            self.lastFullImeBottom = imeB
+
+        var imeChanged = false
+        if self.imeAnimating:
+            self.imeTargetBottom = imeB
+        elif imeB != self.animatedImeBottom:
+            self.animatedImeBottom = imeB
+            self.imeTargetBottom = imeB
+            imeChanged = true
+            if self.pendingPickerKind != 0 && imeB <= self.sysBottom + (ctx.dp(16.0f) as i32):
+                self.flushPendingPicker()
+        if sysChanged || imeChanged:
+            self.requestRootRelayout(false)
+
+    fn onImeAnimPrepare(typeMask: i32) -> void:
+        if (typeMask & WindowInsetsType.ime()) == 0:
+            return
+        self.imeAnimating = true
+
+    fn onImeAnimStart(typeMask: i32, bounds: WindowInsetsAnimationBounds) -> void:
+        if (typeMask & WindowInsetsType.ime()) == 0 || bounds == null:
+            return
+        self.imeAnimating = true
+        val ctx = self.koraCtx
+        val hv = self.hostView
+        var targetB = 0
+        if hv != null:
+            val rootIn = hv.getRootWindowInsets()
+            if rootIn != null:
+                val imeIn = rootIn.getInsets(WindowInsetsType.ime())
+                if imeIn != null && imeIn.bottom > 0:
+                    targetB = imeIn.bottom
+        self.imeTargetBottom = targetB
+        val upper = bounds.getUpperBound()
+        val upperB = upper != null ? upper.bottom : 0
+        if ctx != null && upperB > self.sysBottom + (ctx.dp(120.0f) as i32):
+            self.lastFullImeBottom = upperB
+
+    fn onImeAnimProgress(insets: WindowInsets, runningAnimations: List) -> void:
+        var hasIme = false
+        if runningAnimations != null:
+            val n = runningAnimations.size()
+            var i = 0
+            while i < n:
+                val anim = runningAnimations.get(i) as WindowInsetsAnimation
+                if anim != null && (anim.getTypeMask() & WindowInsetsType.ime()) != 0:
+                    hasIme = true
+                    break
+                i += 1
+        if !hasIme:
+            return
+        val ime = insets.getInsets(WindowInsetsType.ime())
+        val rawB = ime != null ? ime.bottom : 0
+        val nextB = rawB > 0 ? rawB : 0
+        val ctx = self.koraCtx
+        if ctx != null && nextB > self.lastFullImeBottom && nextB > self.sysBottom + (ctx.dp(120.0f) as i32):
+            self.lastFullImeBottom = nextB
+        val changed = nextB != self.animatedImeBottom
+        self.animatedImeBottom = nextB
+        if changed:
+            self.requestRootRelayout(true)
+        if ctx != null && self.pendingPickerKind != 0 && nextB <= self.sysBottom + (ctx.dp(16.0f) as i32):
+            self.flushPendingPicker()
+
+    fn onImeAnimEnd(typeMask: i32) -> void:
+        if (typeMask & WindowInsetsType.ime()) == 0:
+            return
+        self.imeAnimating = false
+        var finalB = self.imeTargetBottom
+        val hv = self.hostView
+        if hv != null:
+            val rootIn = hv.getRootWindowInsets()
+            if rootIn != null:
+                val imeIn = rootIn.getInsets(WindowInsetsType.ime())
+                finalB = (imeIn != null && imeIn.bottom > 0) ? imeIn.bottom : 0
+        val ctx = self.koraCtx
+        if ctx != null && finalB > self.sysBottom + (ctx.dp(120.0f) as i32):
+            self.lastFullImeBottom = finalB
+        val changed = finalB != self.animatedImeBottom
+        self.animatedImeBottom = finalB
+        self.imeTargetBottom = finalB
+        if changed:
+            self.requestRootRelayout(true)
+        if self.pendingPickerKind != 0 && (ctx == null || finalB <= self.sysBottom + (ctx.dp(16.0f) as i32)):
+            self.flushPendingPicker()
+
+    fn buildMainColChildren(ctx: KoraContext) -> void:
+        self.headerHostId = KoraLayout.column(ctx, 0.0f, 0.0f, NodePool.AL_STRETCH, null)
+        self.bannerHostId = KoraLayout.column(ctx, 0.0f, 0.0f, NodePool.AL_STRETCH, null)
+        val nhId = NavTransitionHost.create(ctx)
+        self.navHostId = nhId
+        ctx.pushParent(nhId)
+        val p0 = KoraScroll.create(ctx, true, || => {
+            self.buildRemListHost(ctx)
+        })
+        self.page0ScrollId = p0
+        val p1 = KoraScroll.create(ctx, true, || => {
+            self.buildPlainListHost(ctx)
+        })
+        self.page1ScrollId = p1
+        ctx.popParent()
+        KoraLayout.setWeight(ctx, nhId, 1.0f)
+        ctx.pool.setFlag(p0, NodePool.NF_VISIBLE, self.activeTab == 0)
+        ctx.pool.setFlag(p1, NodePool.NF_VISIBLE, self.activeTab == 1)
+        val startPage = self.activeTab == 0 ? p0 : p1
+        NavTransitionHost.switchToDir(ctx, nhId, startPage, NavTransitionHost.MODE_NONE, true)
+
+    fn buildRemListHost(ctx: KoraContext) -> void:
+        self.remListHostId = KoraLayout.column(ctx, 10.0f, 0.0f, NodePool.AL_STRETCH, null)
+        ctx.pool.setPadding(self.remListHostId, ctx.dp(16.0f), ctx.dp(4.0f), ctx.dp(16.0f), ctx.dp(120.0f))
+
+    fn buildPlainListHost(ctx: KoraContext) -> void:
+        self.plainListHostId = KoraLayout.column(ctx, 10.0f, 0.0f, NodePool.AL_STRETCH, null)
+        ctx.pool.setPadding(self.plainListHostId, ctx.dp(16.0f), ctx.dp(4.0f), ctx.dp(16.0f), ctx.dp(120.0f))
+
+    fn buildFabMenuItems(ctx: KoraContext, ru: bool) -> void:
+        val noteLbl = ru ? "Заметка" : "Note"
+        val remLbl = ru ? "Напоминание" : "Reminder"
+        FabMenu.item(ctx, noteLbl, Symbol.DESCRIPTION, || => {
+            self.openNewPlainNote()
+        })
+        FabMenu.item(ctx, remLbl, Symbol.NOTIFICATIONS_ACTIVE, || => {
+            self.openNewReminder()
+        })
+
+    override fn onSaveInstanceState(outState: Bundle):
         super.onSaveInstanceState(outState)
         if outState != null:
             outState.putInt("active_tab", self.activeTab)
 
-    override fn onNewIntent(intent: Intent) -> void:
+    override fn onNewIntent(intent: Intent):
         super.onNewIntent(intent)
         self.setIntent(intent)
         if intent != null:
             val d = intent.getStringExtra(ReminderConst.EXTRA_OPEN_DATE)
-            if d != null and d.length() == 10:
-                self.activeTab = 0
-                self.syncTabVisibilityImmediate()
-                self.refreshAll()
+            if d != null && d.length() == 10:
+                self.switchTab(0)
             self.handleWidgetIntent(intent)
+
+    override fn onResume():
+        super.onResume()
+        ReminderScheduler.ensureChannel(self)
+        self.refreshAll()
+
+    override fn onPause():
+        super.onPause()
+        self.imeAnimating = false
+        if self.cleanupHandler != null:
+            self.cleanupHandler.removeCallbacksAndMessages(null)
+        self.cancelWidgetAction()
+        self.cancelPendingPicker()
+        self.cancelImeAutoOpen()
+
+    override fn onDestroy():
+        if self.cleanupHandler != null:
+            self.cleanupHandler.removeCallbacksAndMessages(null)
+        if self.uiHandler != null:
+            self.uiHandler.removeCallbacksAndMessages(null)
+        self.widgetOpenRunnable = null
+        self.pendingPickerRunnable = null
+        self.pendingPickerKind = 0
+        self.imeAutoOpenRunnable = null
+        self.imeAutoOpenTarget = 0
+        self.imeAutoOpenRetries = 0
+        self.unregisterPredictiveBack()
+        if self.koraCtx != null && !self.koraCtx.isDisposed:
+            self.koraCtx.dispose()
+        self.koraCtx = null
+        self.hostView = null
+        super.onDestroy()
+
+    override fn onRequestPermissionsResult(requestCode: i32, permissions: [String], grantResults: [i32]):
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        self.refreshAll()
+
+    override fn onBackPressed():
+        if self.onBackNavigate():
+            return
+        super.onBackPressed()
+
+    fn isTimeDialogActive() -> bool:
+        val ctx = self.koraCtx
+        if ctx == null || ctx.isDisposed || self.timeDialogId < 0 || !ctx.pool.isValid(self.timeDialogId):
+            return false
+        val del = ctx.pool.getDelegate(self.timeDialogId) as TimePickerDialogDelegate
+        return del != null && del.visible
+
+    fn onBackNavigate() -> bool:
+        val ctx = self.koraCtx
+        if ctx == null:
+            return false
+        if self.pendingPickerKind != 0:
+            self.cancelPendingPicker()
+            return true
+        if self.isTimeDialogActive():
+            TimePickerDialog.dismiss(ctx, self.timeDialogId)
+            return true
+        if self.datePicker != null && self.datePicker.isActive():
+            self.datePicker.dismiss()
+            return true
+        if self.noteSheet != null && self.noteSheet.isActive():
+            self.noteSheet.dismiss()
+            return true
+        if self.plainSheet != null && self.plainSheet.isActive():
+            self.plainSheet.dismiss()
+            return true
+        if self.langSheet != null && self.langSheet.isActive():
+            self.langSheet.dismiss()
+            return true
+        if self.fabMenuId >= 0:
+            val fabDel = ctx.pool.getDelegate(self.fabMenuId) as FabMenuDelegate
+            if fabDel != null && fabDel.expanded:
+                FabMenu.setExpanded(ctx, self.fabMenuId, false)
+                return true
+        if self.activeTab != 0:
+            self.switchTab(0)
+            return true
+        return false
+
+    fn openNewReminder() -> void:
+        self.cancelPendingPicker()
+        self.cancelImeAutoOpen()
+        val ctx = self.koraCtx
+        if ctx != null && self.fabMenuId >= 0:
+            FabMenu.setExpanded(ctx, self.fabMenuId, false)
+        self.switchTab(0)
+        if self.noteSheet != null:
+            self.noteSheet.open(DateUtils.todayKey(), null)
+            self.scheduleImeAutoOpen(1, 200 as i64, 6, true)
+
+    fn openNewPlainNote() -> void:
+        self.cancelPendingPicker()
+        self.cancelImeAutoOpen()
+        val ctx = self.koraCtx
+        if ctx != null && self.fabMenuId >= 0:
+            FabMenu.setExpanded(ctx, self.fabMenuId, false)
+        self.switchTab(1)
+        if self.plainSheet != null:
+            self.plainSheet.open(null)
+            self.scheduleImeAutoOpen(2, 200 as i64, 6, true)
+
+    fn openNoteForEdit(note: NoteItem) -> void:
+        self.cancelPendingPicker()
+        self.cancelImeAutoOpen()
+        if self.noteSheet != null:
+            self.noteSheet.open(note.dateKey, note)
+
+    fn openPlainForEdit(note: PlainNoteItem) -> void:
+        self.cancelPendingPicker()
+        self.cancelImeAutoOpen()
+        if self.plainSheet != null:
+            self.plainSheet.open(note)
+
+    fn openLangSheet() -> void:
+        self.cancelPendingPicker()
+        self.cancelImeAutoOpen()
+        if self.langSheet != null:
+            self.langSheet.open()
+
+    fn clearActiveSheetFocus() -> void:
+        if self.noteSheet != null:
+            self.noteSheet.clearFieldFocus()
+        if self.plainSheet != null:
+            self.plainSheet.clearFieldFocus()
+        self.hideImeFromHost()
+
+    fn hideImeFromHost() -> void:
+        val hv = self.hostView
+        if hv == null:
+            return
+        val token = hv.getWindowToken()
+        if token == null:
+            return
+        val imm = self.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
+        if imm != null:
+            imm.hideSoftInputFromWindow(token, 0)
+
+    fn isSoftImeVisibleOrOpening() -> bool:
+        val ctx = self.koraCtx
+        val thresh = ctx != null ? (ctx.dp(12.0f) as i32) : 24
+        if self.imeAnimating && self.imeTargetBottom > self.sysBottom:
+            return true
+        return self.animatedImeBottom > self.sysBottom + thresh
+
+    fn isAnyFieldFocused() -> bool:
+        val nf = self.noteSheet != null && self.noteSheet.isFieldFocused()
+        val pf = self.plainSheet != null && self.plainSheet.isFieldFocused()
+        return nf || pf
+
+    fn cancelWidgetAction() -> void:
+        if self.uiHandler != null && self.widgetOpenRunnable != null:
+            self.uiHandler.removeCallbacks(self.widgetOpenRunnable)
+        self.widgetOpenRunnable = null
+
+    fn cancelPendingPicker() -> void:
+        if self.uiHandler != null && self.pendingPickerRunnable != null:
+            self.uiHandler.removeCallbacks(self.pendingPickerRunnable)
+        self.pendingPickerRunnable = null
+        self.pendingPickerKind = 0
+
+    fn cancelImeAutoOpen() -> void:
+        self.imeAutoOpenGen += 1
+        if self.uiHandler != null && self.imeAutoOpenRunnable != null:
+            self.uiHandler.removeCallbacks(self.imeAutoOpenRunnable)
+        self.imeAutoOpenRunnable = null
+        self.imeAutoOpenTarget = 0
+        self.imeAutoOpenRetries = 0
+        self.imeAutoOpenCheckSheetOpen = false
+
+    fn isAnyDialogOrLangVisible() -> bool:
+        val ctx = self.koraCtx
+        if ctx == null || ctx.isDisposed:
+            return true
+        if self.timeDialogId >= 0 && ctx.pool.isValid(self.timeDialogId) && ctx.pool.hasFlag(self.timeDialogId, NodePool.NF_VISIBLE):
+            return true
+        if self.dateDialogId >= 0 && ctx.pool.isValid(self.dateDialogId) && ctx.pool.hasFlag(self.dateDialogId, NodePool.NF_VISIBLE):
+            return true
+        if self.langSheetId >= 0 && ctx.pool.isValid(self.langSheetId) && ctx.pool.hasFlag(self.langSheetId, NodePool.NF_VISIBLE):
+            return true
+        return false
+
+    fn scheduleImeAutoOpen(target: i32, delayMs: i64, retries: i32, checkSheetOpen: bool) -> void:
+        if self.uiHandler == null || self.isFinishing() || target == 0:
+            return
+        self.cancelImeAutoOpen()
+        val gen = self.imeAutoOpenGen
+        self.imeAutoOpenTarget = target
+        self.imeAutoOpenRetries = retries
+        self.imeAutoOpenCheckSheetOpen = checkSheetOpen
+        val r: Runnable = || => {
+            self.runImeAutoOpen(gen)
+        }
+        self.imeAutoOpenRunnable = r
+        self.uiHandler.postDelayed(r, delayMs)
+
+    fn retryImeAutoOpen(gen: i32) -> void:
+        if gen != self.imeAutoOpenGen || self.uiHandler == null || self.imeAutoOpenRetries <= 0:
+            if gen == self.imeAutoOpenGen:
+                self.cancelImeAutoOpen()
+            return
+        self.imeAutoOpenRetries -= 1
+        val r: Runnable = || => {
+            self.runImeAutoOpen(gen)
+        }
+        self.imeAutoOpenRunnable = r
+        self.uiHandler.postDelayed(r, 32 as i64)
+
+    fn runImeAutoOpen(gen: i32) -> void:
+        if gen != self.imeAutoOpenGen:
+            return
+        val target = self.imeAutoOpenTarget
+        val checkOpen = self.imeAutoOpenCheckSheetOpen
+        if self.isFinishing() || self.koraCtx == null || self.koraCtx.isDisposed || self.pendingPickerKind != 0:
+            self.cancelImeAutoOpen()
+            return
+        if target == 1:
+            if self.noteSheet == null || !self.noteSheet.isActive() || !self.noteSheet.isVisible():
+                self.cancelImeAutoOpen()
+                return
+            if self.noteSheet.isDragging():
+                self.cancelImeAutoOpen()
+                return
+            if self.isAnyDialogOrLangVisible() || (self.plainSheet != null && self.plainSheet.isVisible()):
+                self.retryImeAutoOpen(gen)
+                return
+            if checkOpen && self.noteSheet.openFrac() < KoraNoteSheet.BASE_PARTIAL * 0.88f:
+                self.retryImeAutoOpen(gen)
+                return
+            if !self.noteSheet.isFocusTargetReady():
+                self.retryImeAutoOpen(gen)
+                return
+            if self.noteSheet.tryRequestFieldFocus(self.isSoftImeVisibleOrOpening()):
+                self.cancelImeAutoOpen()
+                return
+            self.retryImeAutoOpen(gen)
+            return
+        if target == 2:
+            if self.plainSheet == null || !self.plainSheet.isActive() || !self.plainSheet.isVisible():
+                self.cancelImeAutoOpen()
+                return
+            if self.plainSheet.isDragging():
+                self.cancelImeAutoOpen()
+                return
+            if self.isAnyDialogOrLangVisible():
+                self.retryImeAutoOpen(gen)
+                return
+            if checkOpen && self.plainSheet.openFrac() < KoraPlainNoteSheet.BASE_PARTIAL * 0.88f:
+                self.retryImeAutoOpen(gen)
+                return
+            if !self.plainSheet.isFocusTargetReady():
+                self.retryImeAutoOpen(gen)
+                return
+            if self.plainSheet.tryRequestFieldFocus(self.isSoftImeVisibleOrOpening()):
+                self.cancelImeAutoOpen()
+                return
+            self.retryImeAutoOpen(gen)
+            return
+        self.cancelImeAutoOpen()
+
+    fn onDatePickerClosed() -> void:
+        if self.isFinishing() || self.pendingPickerKind != 0:
+            return
+        if self.noteSheet != null && self.noteSheet.isActive():
+            self.scheduleImeAutoOpen(1, 130 as i64, 10, false)
+
+    fn onTimePickerClosed() -> void:
+        if self.isFinishing() || self.pendingPickerKind != 0:
+            return
+        if self.noteSheet != null && self.noteSheet.isActive():
+            self.scheduleImeAutoOpen(1, 130 as i64, 10, false)
 
     fn handleWidgetIntent(intent: Intent) -> void:
         if intent == null:
@@ -104,418 +1141,71 @@ class MainActivity extends Activity implements NoteSheetCallback, PlainNoteSheet
             return
         intent.removeExtra(WidgetConst.EXTRA_WIDGET_ACTION)
         if action.equals(WidgetConst.VALUE_NEW_REMINDER):
-            self.activeTab = 0
-            self.syncTabVisibilityImmediate()
-            self.refreshAll()
             self.postOpenSheet(0)
         elif action.equals(WidgetConst.VALUE_NEW_NOTE):
-            self.activeTab = 1
-            self.syncTabVisibilityImmediate()
-            self.refreshAll()
             self.postOpenSheet(1)
+        elif action.equals(WidgetConst.VALUE_OPEN_FAB_MENU):
+            self.postOpenSheet(2)
 
-    fn postOpenSheet(sheetKind: i32) -> void:
-        if self.cleanupHandler == null:
+    fn postOpenSheet(kind: i32) -> void:
+        if self.uiHandler == null:
             return
-        self.cleanupHandler.postDelayed(|| => {
-            self.openSheetNow(sheetKind)
-        }, 120 as i64)
+        self.cancelWidgetAction()
+        val r: Runnable = || => {
+            self.openDelayedSheet(kind)
+        }
+        self.widgetOpenRunnable = r
+        self.uiHandler.postDelayed(r, 160 as i64)
 
-    fn openSheetNow(sheetKind: i32) -> void:
+    fn openDelayedSheet(kind: i32) -> void:
+        self.widgetOpenRunnable = null
         if self.isFinishing():
             return
-        if sheetKind == 1:
-            PlainNoteSheet.show(self, self.theme, null, self)
+        if kind == 1:
+            self.openNewPlainNote()
+        elif kind == 2:
+            self.openFabMenuFromWidget()
         else:
-            NoteSheet.show(self, self.theme, DateUtils.todayKey(), null, self)
+            self.openNewReminder()
 
-    override fn onResume() -> void:
-        super.onResume()
-        ReminderScheduler.ensureChannel(self)
-        self.updatePermissionBanner()
-        self.refreshAll()
-
-    override fn onPause() -> void:
-        super.onPause()
-        if self.cleanupHandler != null:
-            self.cleanupHandler.removeCallbacksAndMessages(null)
-
-    override fn onDestroy() -> void:
-        super.onDestroy()
-        if self.cleanupHandler != null:
-            self.cleanupHandler.removeCallbacksAndMessages(null)
-
-    override fn onRequestPermissionsResult(requestCode: i32, permissions: [String], grantResults: [i32]) -> void:
-        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
-        self.updatePermissionBanner()
-
-    fn setupSystemBars() -> void:
-        val t = self.theme
-        val win = self.getWindow()
-        if win == null:
+    fn openFabMenuFromWidget() -> void:
+        val ctx = self.koraCtx
+        if ctx == null || ctx.isDisposed:
             return
-        if BuildVersion.SDK_INT >= 30:
-            win.setDecorFitsSystemWindows(false)
-        win.setStatusBarColor(0x00000000)
-        win.setNavigationBarColor(t.surfaceContainer)
-        if BuildVersion.SDK_INT >= 30:
-            val ctrl = win.getInsetsController()
-            if ctrl != null:
-                val mask = (WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS)
-                var valBits = mask
-                if t.isDark:
-                    valBits = 0
-                ctrl.setSystemBarsAppearance(valBits, mask)
-
-    fn buildUi() -> void:
-        val t = self.theme
-        val root = FrameLayout(self)
-        root.setBackgroundColor(t.surface)
-
-        val col = LinearLayout(self)
-        col.setOrientation(LinearLayout.VERTICAL)
-
-        # 1. Top Header
-        val hdr = LinearLayout(self)
-        hdr.setOrientation(LinearLayout.HORIZONTAL)
-        hdr.setGravity(Gravity.CENTER_VERTICAL)
-        hdr.setPadding(t.dp(20), t.dp(18), t.dp(20), t.dp(12))
-
-        val hdrTextCol = LinearLayout(self)
-        hdrTextCol.setOrientation(LinearLayout.VERTICAL)
-
-        val hTitle = TextView(self)
-        hTitle.setTextSize(28.0f)
-        hTitle.setTypeface(t.fontBold)
-        hTitle.setTextColor(t.onSurface)
-        hTitle.setIncludeFontPadding(false)
-        hdrTextCol.addView(hTitle, LinLp(VgLp.WRAP_CONTENT, VgLp.WRAP_CONTENT))
-        self.headerTitle = hTitle
-
-        val hSub = TextView(self)
-        hSub.setTextSize(14.0f)
-        hSub.setTypeface(t.fontRegular)
-        hSub.setTextColor(t.onSurfaceVariant)
-        hSub.setIncludeFontPadding(false)
-        val subLp = LinLp(VgLp.WRAP_CONTENT, VgLp.WRAP_CONTENT)
-        subLp.topMargin = t.dp(2)
-        hdrTextCol.addView(hSub, subLp)
-        self.headerSub = hSub
-
-        hdr.addView(hdrTextCol, LinLp(0, VgLp.WRAP_CONTENT, 1.0f))
-
-        val badge = TextView(self)
-        badge.setTextSize(14.0f)
-        badge.setTypeface(t.fontBold)
-        badge.setTextColor(t.onSecondaryContainer)
-        badge.setGravity(Gravity.CENTER)
-        badge.setIncludeFontPadding(false)
-        badge.setMinWidth(t.dp(38))
-        badge.setBackground(t.rounded(t.secondaryContainer, 19.0f))
-        badge.setPadding(t.dp(10), 0, t.dp(10), 0)
-        val badgeLp = LinLp(VgLp.WRAP_CONTENT, t.dp(38))
-        badgeLp.rightMargin = t.dp(8)
-        hdr.addView(badge, badgeLp)
-        self.countBadge = badge
-
-        # Test notification bell button
-        val bellBtn = FrameLayout(self)
-        bellBtn.setBackground(t.rippleRounded(t.surfaceContainer, 19.0f))
-        bellBtn.addView(Md3IconView(self, Md3Icon.KIND_BELL, t.onSurfaceVariant, 1.9f), FrameLp(t.dp(20), t.dp(20), Gravity.CENTER))
-        bellBtn.setOnClickListener(|v| => {
-            self.onTestBellClicked()
-        })
-        val bellLp = LinLp(t.dp(38), t.dp(38))
-        bellLp.rightMargin = t.dp(8)
-        hdr.addView(bellBtn, bellLp)
-        self.testBellBtn = bellBtn
-
-        # Manual language switch pill (RU / EN) pinned at right edge
-        val lBtn = TextView(self)
-        lBtn.setText(I18n.langBadgeText(self))
-        lBtn.setTextSize(13.0f)
-        lBtn.setTypeface(t.fontBold)
-        lBtn.setTextColor(t.onSurfaceVariant)
-        lBtn.setGravity(Gravity.CENTER)
-        lBtn.setIncludeFontPadding(false)
-        lBtn.setBackground(t.rippleRounded(t.surfaceContainer, 19.0f))
-        lBtn.setPadding(t.dp(12), 0, t.dp(12), 0)
-        lBtn.setOnClickListener(|v| => {
-            LanguageSheet.show(self, self.theme, self)
-        })
-        val lLp = LinLp(VgLp.WRAP_CONTENT, t.dp(38))
-        hdr.addView(lBtn, lLp)
-        self.langBtn = lBtn
-
-        self.headerWrap = hdr
-        col.addView(hdr, LinLp(VgLp.MATCH_PARENT, VgLp.WRAP_CONTENT))
-
-        # 2. Notification / Exact Alarm Permission Banner
-        val banner = LinearLayout(self)
-        banner.setOrientation(LinearLayout.HORIZONTAL)
-        banner.setGravity(Gravity.CENTER_VERTICAL)
-        banner.setBackground(t.rounded(t.tertiaryContainer, 18.0f))
-        banner.setPadding(t.dp(14), t.dp(10), t.dp(12), t.dp(10))
-        val bMsg = TextView(self)
-        bMsg.setText(I18n.s(self, "Разреши уведомления, чтобы напоминания приходили вовремя", "Allow notifications so reminders arrive on time"))
-        bMsg.setTextSize(13.0f)
-        bMsg.setTypeface(t.fontRegular)
-        bMsg.setTextColor(t.onTertiaryContainer)
-        banner.addView(bMsg, LinLp(0, VgLp.WRAP_CONTENT, 1.0f))
-        self.permMsg = bMsg
-
-        val bBtn = TextView(self)
-        bBtn.setText(I18n.s(self, "Разрешить", "Allow"))
-        bBtn.setTextSize(13.0f)
-        bBtn.setTypeface(t.fontBold)
-        bBtn.setTextColor(t.onPrimary)
-        bBtn.setBackground(t.rippleRounded(t.primary, 14.0f))
-        bBtn.setPadding(t.dp(12), t.dp(7), t.dp(12), t.dp(7))
-        bBtn.setOnClickListener(|v| => {
-            self.onPermissionBannerClicked()
-        })
-        val bbLp = LinLp(VgLp.WRAP_CONTENT, VgLp.WRAP_CONTENT)
-        bbLp.leftMargin = t.dp(10)
-        banner.addView(bBtn, bbLp)
-        self.permBtn = bBtn
-
-        val bannerLp = LinLp(VgLp.MATCH_PARENT, VgLp.WRAP_CONTENT)
-        bannerLp.leftMargin = t.dp(16)
-        bannerLp.rightMargin = t.dp(16)
-        bannerLp.bottomMargin = t.dp(8)
-        banner.setVisibility(View.GONE)
-        col.addView(banner, bannerLp)
-        self.permBanner = banner
-
-        # 3. Main Content Area (Pages stack)
-        val contentArea = FrameLayout(self)
-
-        # Page 0: All Notes Timeline Grouped by Date
-        val nPage = FrameLayout(self)
-        val nScroll = ScrollView(self)
-        nScroll.setVerticalScrollBarEnabled(false)
-        val nList = LinearLayout(self)
-        nList.setOrientation(LinearLayout.VERTICAL)
-        nList.setPadding(t.dp(16), t.dp(4), t.dp(16), t.dp(92))
-        nScroll.addView(nList, FrameLp(VgLp.MATCH_PARENT, VgLp.WRAP_CONTENT))
-        nPage.addView(nScroll, FrameLp(VgLp.MATCH_PARENT, VgLp.MATCH_PARENT))
-        self.notesList = nList
-
-        # Empty State
-        val emp = LinearLayout(self)
-        emp.setOrientation(LinearLayout.VERTICAL)
-        emp.setGravity(Gravity.CENTER)
-        emp.setPadding(t.dp(32), t.dp(32), t.dp(32), t.dp(72))
-
-        val empIconBox = FrameLayout(self)
-        empIconBox.setBackground(t.rounded(t.secondaryContainer, 24.0f))
-        empIconBox.addView(Md3IconView(self, Md3Icon.KIND_BELL, t.onSecondaryContainer, 2.0f), FrameLp(t.dp(32), t.dp(32), Gravity.CENTER))
-        val eibLp = LinLp(t.dp(68), t.dp(68))
-        eibLp.bottomMargin = t.dp(16)
-        emp.addView(empIconBox, eibLp)
-
-        val empTitle = TextView(self)
-        empTitle.setText(I18n.s(self, "Дел пока нет", "No reminders yet"))
-        empTitle.setTextSize(18.0f)
-        empTitle.setTypeface(t.fontBold)
-        empTitle.setTextColor(t.onSurface)
-        empTitle.setGravity(Gravity.CENTER)
-        emp.addView(empTitle, LinLp(VgLp.WRAP_CONTENT, VgLp.WRAP_CONTENT))
-        self.emptyTitle = empTitle
-
-        val empHint = TextView(self)
-        empHint.setText(I18n.s(self, "Нажми +, чтобы добавить напоминание со временем", "Tap + to add a timed reminder"))
-        empHint.setTextSize(14.0f)
-        empHint.setTypeface(t.fontRegular)
-        empHint.setTextColor(t.onSurfaceVariant)
-        empHint.setGravity(Gravity.CENTER)
-        val ehLp = LinLp(VgLp.WRAP_CONTENT, VgLp.WRAP_CONTENT)
-        ehLp.topMargin = t.dp(6)
-        emp.addView(empHint, ehLp)
-        self.emptyHint = empHint
-
-        nPage.addView(emp, FrameLp(VgLp.MATCH_PARENT, VgLp.MATCH_PARENT))
-        self.emptyState = emp
-        self.notesPage = nPage
-        contentArea.addView(nPage, FrameLp(VgLp.MATCH_PARENT, VgLp.MATCH_PARENT))
-
-        # Page 1: Plain Notes (Google Keep-style cards)
-        val pPage = FrameLayout(self)
-        val pScroll = ScrollView(self)
-        pScroll.setVerticalScrollBarEnabled(false)
-        val pList = LinearLayout(self)
-        pList.setOrientation(LinearLayout.VERTICAL)
-        pList.setPadding(t.dp(16), t.dp(6), t.dp(16), t.dp(92))
-        pScroll.addView(pList, FrameLp(VgLp.MATCH_PARENT, VgLp.WRAP_CONTENT))
-        pPage.addView(pScroll, FrameLp(VgLp.MATCH_PARENT, VgLp.MATCH_PARENT))
-        self.plainNotesList = pList
-
-        val pEmp = LinearLayout(self)
-        pEmp.setOrientation(LinearLayout.VERTICAL)
-        pEmp.setGravity(Gravity.CENTER)
-        pEmp.setPadding(t.dp(32), t.dp(32), t.dp(32), t.dp(72))
-
-        val pEmpIconBox = FrameLayout(self)
-        pEmpIconBox.setBackground(t.rounded(t.secondaryContainer, 24.0f))
-        pEmpIconBox.addView(Md3IconView(self, Md3Icon.KIND_NOTE, t.onSecondaryContainer, 2.0f), FrameLp(t.dp(32), t.dp(32), Gravity.CENTER))
-        val peibLp = LinLp(t.dp(68), t.dp(68))
-        peibLp.bottomMargin = t.dp(16)
-        pEmp.addView(pEmpIconBox, peibLp)
-
-        val pEmpTitle = TextView(self)
-        pEmpTitle.setText(I18n.s(self, "Заметок пока нет", "No notes yet"))
-        pEmpTitle.setTextSize(18.0f)
-        pEmpTitle.setTypeface(t.fontBold)
-        pEmpTitle.setTextColor(t.onSurface)
-        pEmpTitle.setGravity(Gravity.CENTER)
-        pEmp.addView(pEmpTitle, LinLp(VgLp.WRAP_CONTENT, VgLp.WRAP_CONTENT))
-        self.plainEmptyTitle = pEmpTitle
-
-        val pEmpHint = TextView(self)
-        pEmpHint.setText(I18n.s(self, "Нажми +, чтобы записать мысль или список", "Tap + to jot down a thought or list"))
-        pEmpHint.setTextSize(14.0f)
-        pEmpHint.setTypeface(t.fontRegular)
-        pEmpHint.setTextColor(t.onSurfaceVariant)
-        pEmpHint.setGravity(Gravity.CENTER)
-        val pehLp = LinLp(VgLp.WRAP_CONTENT, VgLp.WRAP_CONTENT)
-        pehLp.topMargin = t.dp(6)
-        pEmp.addView(pEmpHint, pehLp)
-        self.plainEmptyHint = pEmpHint
-
-        pPage.addView(pEmp, FrameLp(VgLp.MATCH_PARENT, VgLp.MATCH_PARENT))
-        pPage.setVisibility(View.GONE)
-        self.plainEmptyState = pEmp
-        self.plainNotesPage = pPage
-        contentArea.addView(pPage, FrameLp(VgLp.MATCH_PARENT, VgLp.MATCH_PARENT))
-
-        col.addView(contentArea, LinLp(VgLp.MATCH_PARENT, 0, 1.0f))
-
-        # 4. MD3 Bottom Navigation Bar (2 buttons: Напоминания & Заметки)
-        val nav = LinearLayout(self)
-        nav.setOrientation(LinearLayout.HORIZONTAL)
-        nav.setBackgroundColor(t.surfaceContainer)
-        nav.setPadding(t.dp(12), t.dp(10), t.dp(12), t.dp(10))
-
-        # Tab 0: Напоминания
-        val tab0 = LinearLayout(self)
-        tab0.setOrientation(LinearLayout.VERTICAL)
-        tab0.setGravity(Gravity.CENTER)
-        val t0Pill = FrameLayout(self)
-        val t0Bg = View(self)
-        t0Bg.setBackground(t.rounded(t.secondaryContainer, 16.0f))
-        t0Pill.addView(t0Bg, FrameLp(VgLp.MATCH_PARENT, VgLp.MATCH_PARENT))
-        val t0Icon = Md3IconView(self, Md3Icon.KIND_LIST, t.onSecondaryContainer, 2.1f)
-        t0Pill.addView(t0Icon, FrameLp(t.dp(22), t.dp(22), Gravity.CENTER))
-        tab0.addView(t0Pill, LinLp(t.dp(64), t.dp(32)))
-        val t0Txt = TextView(self)
-        t0Txt.setText(I18n.s(self, "Напоминания", "Reminders"))
-        t0Txt.setTextSize(12.0f)
-        t0Txt.setTypeface(t.fontBold)
-        t0Txt.setGravity(Gravity.CENTER)
-        val t0TxtLp = LinLp(VgLp.WRAP_CONTENT, VgLp.WRAP_CONTENT)
-        t0TxtLp.topMargin = t.dp(4)
-        tab0.addView(t0Txt, t0TxtLp)
-        tab0.setOnClickListener(|v| => {
-            self.switchTab(0)
-        })
-        nav.addView(tab0, LinLp(0, VgLp.WRAP_CONTENT, 1.0f))
-        self.tab0PillBg = t0Bg
-        self.tab0Icon = t0Icon
-        self.tab0Text = t0Txt
-
-        # Tab 1: Заметки
-        val tab1 = LinearLayout(self)
-        tab1.setOrientation(LinearLayout.VERTICAL)
-        tab1.setGravity(Gravity.CENTER)
-        val t1Pill = FrameLayout(self)
-        val t1Bg = View(self)
-        t1Bg.setBackground(t.rounded(t.secondaryContainer, 16.0f))
-        t1Bg.setVisibility(View.INVISIBLE)
-        t1Pill.addView(t1Bg, FrameLp(VgLp.MATCH_PARENT, VgLp.MATCH_PARENT))
-        val t1Icon = Md3IconView(self, Md3Icon.KIND_NOTE, t.onSurfaceVariant, 2.0f)
-        t1Pill.addView(t1Icon, FrameLp(t.dp(22), t.dp(22), Gravity.CENTER))
-        tab1.addView(t1Pill, LinLp(t.dp(64), t.dp(32)))
-        val t1Txt = TextView(self)
-        t1Txt.setText(I18n.s(self, "Заметки", "Notes"))
-        t1Txt.setTextSize(12.0f)
-        t1Txt.setTypeface(t.fontRegular)
-        t1Txt.setGravity(Gravity.CENTER)
-        val t1TxtLp = LinLp(VgLp.WRAP_CONTENT, VgLp.WRAP_CONTENT)
-        t1TxtLp.topMargin = t.dp(4)
-        tab1.addView(t1Txt, t1TxtLp)
-        tab1.setOnClickListener(|v| => {
-            self.switchTab(1)
-        })
-        nav.addView(tab1, LinLp(0, VgLp.WRAP_CONTENT, 1.0f))
-        self.tab1PillBg = t1Bg
-        self.tab1Icon = t1Icon
-        self.tab1Text = t1Txt
-
-        self.navBar = nav
-        col.addView(nav, LinLp(VgLp.MATCH_PARENT, VgLp.WRAP_CONTENT))
-
-        root.addView(col, FrameLp(VgLp.MATCH_PARENT, VgLp.MATCH_PARENT))
-
-        # 5. MD3 Floating Action Button (+) at bottom-right above Navigation Bar
-        val fab = FrameLayout(self)
-        fab.setBackground(t.rippleRounded(t.primaryContainer, 18.0f))
-        fab.setElevation(t.dpf(6.0f))
-        fab.addView(Md3IconView(self, Md3Icon.KIND_PLUS, t.onPrimaryContainer, 2.4f), FrameLp(t.dp(26), t.dp(26), Gravity.CENTER))
-        fab.setOnClickListener(|v| => {
-            self.onFabClicked()
-        })
-        val fabLp = FrameLp(t.dp(58), t.dp(58), (Gravity.BOTTOM | Gravity.END))
-        fabLp.rightMargin = t.dp(18)
-        fabLp.bottomMargin = t.dp(88)
-        self.fabBtn = fab
-        root.addView(fab, fabLp)
-
-        # Edge-to-edge WindowInsets listener (Android 15/16)
-        if BuildVersion.SDK_INT >= 30:
-            root.setOnApplyWindowInsetsListener(|v, insets| => {
-                val sb = insets.getInsets(InsetsType.statusBars())
-                val nb = insets.getInsets(InsetsType.navigationBars())
-                if self.headerWrap != null:
-                    self.headerWrap.setPadding(t.dp(20), sb.top + t.dp(14), t.dp(20), t.dp(12))
-                if self.navBar != null:
-                    self.navBar.setPadding(t.dp(12), t.dp(10), t.dp(12), nb.bottom + t.dp(10))
-                val flp = fab.getLayoutParams() as FrameLp
-                flp.bottomMargin = nb.bottom + t.dp(84)
-                fab.setLayoutParams(flp)
-                return insets
-            })
-
-        self.setContentView(root)
-        self.updatePermissionBanner()
-
-    fn onFabClicked() -> void:
-        if self.fabBtn != null:
-            self.fabBtn.animate().cancel()
-            self.fabBtn.setScaleX(0.92f)
-            self.fabBtn.setScaleY(0.92f)
-            self.fabBtn.animate().scaleX(1.0f).scaleY(1.0f).setDuration(200 as i64).setInterpolator(Md3Anim.emphasizedDecelerate()).start()
-        if self.activeTab == 1:
-            PlainNoteSheet.show(self, self.theme, null, self)
-        else:
-            NoteSheet.show(self, self.theme, DateUtils.todayKey(), null, self)
-
-    fn onTestBellClicked() -> void:
-        if !ReminderScheduler.areNotificationsEnabled(self):
-            Toast.makeText(self, I18n.s(self, "Сначала включи уведомления в настройках", "Enable notifications in settings first"), Toast.LENGTH_SHORT).show()
-            self.openNotificationSettings()
-            return
-        ReminderScheduler.sendTestNotification(self)
-        Toast.makeText(self, I18n.s(self, "Тестовое уведомление отправлено", "Test notification sent"), Toast.LENGTH_SHORT).show()
+        self.cancelPendingPicker()
+        self.cancelImeAutoOpen()
+        self.clearActiveSheetFocus()
+        if self.timeDialogId >= 0 && ctx.pool.hasFlag(self.timeDialogId, NodePool.NF_VISIBLE):
+            TimePickerDialog.dismiss(ctx, self.timeDialogId)
+        if self.datePicker != null && self.datePicker.isVisible():
+            self.datePicker.dismiss()
+        if self.noteSheet != null && self.noteSheet.isVisible():
+            self.noteSheet.dismiss()
+        if self.plainSheet != null && self.plainSheet.isVisible():
+            self.plainSheet.dismiss()
+        if self.langSheet != null && self.langSheet.isVisible():
+            self.langSheet.dismiss()
+        self.cancelImeAutoOpen()
+        if self.fabMenuId >= 0 && ctx.pool.isValid(self.fabMenuId):
+            ctx.pool.setFlag(self.fabMenuId, NodePool.NF_VISIBLE, true)
+            ctx.pool.alpha[self.fabMenuId] = 1.0f
+            if self.fabScrimId >= 0 && ctx.pool.isValid(self.fabScrimId):
+                ctx.pool.setFlag(self.fabScrimId, NodePool.NF_VISIBLE, true)
+                ctx.pool.setFlag(self.fabScrimId, NodePool.NF_INTERACTIVE, true)
+                ctx.pool.alpha[self.fabScrimId] = 1.0f
+            val fabDel = ctx.pool.getDelegate(self.fabMenuId) as FabMenuDelegate
+            if fabDel != null && !fabDel.expanded:
+                FabMenu.setExpanded(ctx, self.fabMenuId, true)
+            if self.fabScrimId >= 0:
+                ctx.markDirty(self.fabScrimId, NodePool.DF_DRAW)
+            ctx.markDirty(self.rootId, (NodePool.DF_LAYOUT | NodePool.DF_DRAW))
+            ctx.requestFrame()
 
     fn maybeRequestNotificationPermission() -> void:
         if BuildVersion.SDK_INT >= 33:
             if self.checkSelfPermission("android.permission.POST_NOTIFICATIONS") != PackageManager.PERMISSION_GRANTED:
-                self.requestNotifNow()
-
-    fn requestNotifNow() -> void:
-        if BuildVersion.SDK_INT >= 33:
-            val perms: [String] = ["android.permission.POST_NOTIFICATIONS"]
-            self.requestPermissions(perms, 101)
+                val perms: [String] = ["android.permission.POST_NOTIFICATIONS"]
+                self.requestPermissions(perms, 101)
 
     fn openNotificationSettings() -> void:
         val i = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
@@ -526,106 +1216,55 @@ class MainActivity extends Activity implements NoteSheetCallback, PlainNoteSheet
             return
 
     fn openExactAlarmSettings() -> void:
-        if BuildVersion.SDK_INT >= 31:
-            val i = Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM)
-            i.setData(Uri.parse("package:" + self.getPackageName()))
-            try:
-                self.startActivity(i)
-            catch e:
-                return
+        val i = Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM)
+        i.setData(Uri.parse("package:" + self.getPackageName()))
+        try:
+            self.startActivity(i)
+        catch e:
+            return
 
-    fn onPermissionBannerClicked() -> void:
+    fn onPermissionClicked() -> void:
         if self.permMode == 1:
-            if BuildVersion.SDK_INT >= 33 and self.checkSelfPermission("android.permission.POST_NOTIFICATIONS") != PackageManager.PERMISSION_GRANTED:
-                self.requestNotifNow()
+            if BuildVersion.SDK_INT >= 33 && self.checkSelfPermission("android.permission.POST_NOTIFICATIONS") != PackageManager.PERMISSION_GRANTED:
+                val perms: [String] = ["android.permission.POST_NOTIFICATIONS"]
+                self.requestPermissions(perms, 101)
             else:
                 self.openNotificationSettings()
         elif self.permMode == 2:
             self.openExactAlarmSettings()
 
-    fn updatePermissionBanner() -> void:
-        var notifGranted = ReminderScheduler.areNotificationsEnabled(self)
-        if BuildVersion.SDK_INT >= 33:
-            if self.checkSelfPermission("android.permission.POST_NOTIFICATIONS") != PackageManager.PERMISSION_GRANTED:
-                notifGranted = false
-        if !notifGranted:
-            self.permMode = 1
-            self.permMsg.setText(I18n.s(self, "Разреши уведомления, чтобы напоминания приходили вовремя", "Allow notifications so reminders arrive on time"))
-            self.permBtn.setText(I18n.s(self, "Разрешить", "Allow"))
-            self.permBanner.setVisibility(View.VISIBLE)
+    fn onTestBellClicked() -> void:
+        if !ReminderScheduler.areNotificationsEnabled(self):
+            Toast.makeText(self, I18n.s(self, "Сначала включи уведомления в настройках", "Enable notifications in settings first"), Toast.LENGTH_SHORT).show()
+            self.openNotificationSettings()
             return
-        if !ReminderScheduler.hasExactAlarmPermission(self):
-            self.permMode = 2
-            self.permMsg.setText(I18n.s(self, "Включи «Точные будильники», чтобы уведы не задерживались", "Enable exact alarms so reminders aren't delayed"))
-            self.permBtn.setText(I18n.s(self, "Включить", "Enable"))
-            self.permBanner.setVisibility(View.VISIBLE)
-            return
-        self.permMode = 0
-        self.permBanner.setVisibility(View.GONE)
-
-    fn syncTabVisibilityImmediate() -> void:
-        self.notesPage.animate().cancel()
-        self.plainNotesPage.animate().cancel()
-        self.notesPage.setTranslationX(0.0f)
-        self.plainNotesPage.setTranslationX(0.0f)
-        self.notesPage.setAlpha(1.0f)
-        self.plainNotesPage.setAlpha(1.0f)
-        if self.activeTab == 0:
-            self.notesPage.setVisibility(View.VISIBLE)
-            self.plainNotesPage.setVisibility(View.GONE)
-        else:
-            self.notesPage.setVisibility(View.GONE)
-            self.plainNotesPage.setVisibility(View.VISIBLE)
+        ReminderScheduler.sendTestNotification(self)
+        Toast.makeText(self, I18n.s(self, "Тестовое уведомление отправлено", "Test notification sent"), Toast.LENGTH_SHORT).show()
 
     fn switchTab(tab: i32) -> void:
         if tab == self.activeTab:
             return
-        val prevTab = self.activeTab
+        val forward = tab > self.activeTab
         self.activeTab = tab
-        self.refreshAll()
-        self.animateTabTransition(prevTab, tab)
-
-    fn animateTabTransition(fromTab: i32, toTab: i32) -> void:
-        val t = self.theme
-        val shift = t.dpf(28.0f)
-        if toTab == 0:
-            self.runTabAnim(self.plainNotesPage, self.notesPage, shift, 0.0f - shift, fromTab, self.tab0PillBg, self.tab1PillBg)
-        else:
-            self.runTabAnim(self.notesPage, self.plainNotesPage, 0.0f - shift, shift, fromTab, self.tab1PillBg, self.tab0PillBg)
-
-    fn runTabAnim(outView: View, inView: View, outShift: f32, inShift: f32, hidingTab: i32, activePillBg: View, inactivePillBg: View) -> void:
-        val interp = Md3Anim.emphasized()
-
-        outView.animate().cancel()
-        inView.animate().cancel()
-
-        inView.setVisibility(View.VISIBLE)
-        inView.setAlpha(0.0f)
-        inView.setTranslationX(inShift)
-        inView.animate().alpha(1.0f).translationX(0.0f).setDuration(240 as i64).setInterpolator(interp).start()
-
-        outView.setVisibility(View.VISIBLE)
-        outView.setAlpha(1.0f)
-        outView.setTranslationX(0.0f)
-        outView.animate().alpha(0.0f).translationX(outShift).setDuration(200 as i64).setInterpolator(interp).withEndAction(|| => {
-            if self.activeTab != hidingTab:
-                outView.setVisibility(View.GONE)
-            outView.setAlpha(1.0f)
-            outView.setTranslationX(0.0f)
-        }).start()
-
-        # Animate only pill background so tab icons never squash or jump
-        if inactivePillBg != null:
-            inactivePillBg.animate().cancel()
-            inactivePillBg.setScaleX(1.0f)
-            inactivePillBg.setAlpha(1.0f)
-            inactivePillBg.setVisibility(View.INVISIBLE)
-        if activePillBg != null:
-            activePillBg.animate().cancel()
-            activePillBg.setVisibility(View.VISIBLE)
-            activePillBg.setScaleX(0.65f)
-            activePillBg.setAlpha(0.4f)
-            activePillBg.animate().scaleX(1.0f).alpha(1.0f).setDuration(220 as i64).setInterpolator(interp).start()
+        val ctx = self.koraCtx
+        if ctx == null:
+            return
+        val prev = KoraContext.setActive(ctx)
+        defer KoraContext.setActive(prev)
+        if self.fabMenuId >= 0:
+            val fabDel = ctx.pool.getDelegate(self.fabMenuId) as FabMenuDelegate
+            if fabDel != null && fabDel.expanded:
+                FabMenu.setExpanded(ctx, self.fabMenuId, false)
+        if self.navBarDel != null && self.navBarId >= 0 && self.navBarDel.selectedIndex != tab:
+            self.navBarDel.setSelected(ctx, self.navBarId, tab, true)
+        val ru = I18n.isRuCtx(self)
+        self.rebuildHeader(ctx, ru)
+        if self.navHostId >= 0:
+            val targetPage = tab == 0 ? self.page0ScrollId : self.page1ScrollId
+            if targetPage >= 0:
+                NavTransitionHost.switchToDir(ctx, self.navHostId, targetPage, NavTransitionHost.MODE_SHARED_AXIS_X, forward)
+        ctx.markDirty(self.headerHostId, (NodePool.DF_MEASURE | NodePool.DF_LAYOUT | NodePool.DF_DRAW))
+        ctx.requestFrame()
 
     override fn onNoteSaved(title: String, dateKey: String, timeMinutes: i32, existing: NoteItem) -> void:
         val triggerMs = DateUtils.computeTriggerMs(dateKey, timeMinutes)
@@ -637,11 +1276,86 @@ class MainActivity extends Activity implements NoteSheetCallback, PlainNoteSheet
             ReminderScheduler.cancel(self, existing.id)
             self.store.updateNote(existing.id, title, dateKey, timeMinutes, triggerMs)
             val updated = self.store.getNoteById(existing.id)
-            if updated != null and !updated.done:
+            if updated != null && !updated.done:
                 ReminderScheduler.scheduleInitial(self, updated)
         ReminderScheduler.scheduleNextCleanup(self)
         ReminderWidgetProvider.updateAll(self)
         self.refreshAll()
+
+    override fn onNoteDeleted(existing: NoteItem) -> void:
+        if existing != null:
+            ReminderScheduler.cancel(self, existing.id)
+            self.store.deleteNote(existing.id)
+            ReminderScheduler.scheduleNextCleanup(self)
+            ReminderWidgetProvider.updateAll(self)
+            self.refreshAll()
+
+    override fn onRequestDatePick(curDateKey: String) -> void:
+        self.cancelImeAutoOpen()
+        self.schedulePickerAfterIme(1, curDateKey, 0)
+
+    override fn onRequestTimePick(curMinutes: i32) -> void:
+        self.cancelImeAutoOpen()
+        self.schedulePickerAfterIme(2, "", curMinutes)
+
+    fn schedulePickerAfterIme(kind: i32, curDateKey: String, curMinutes: i32) -> void:
+        self.cancelImeAutoOpen()
+        val imeBusy = self.isSoftImeVisibleOrOpening()
+        if imeBusy || self.isAnyFieldFocused():
+            self.clearActiveSheetFocus()
+        if !imeBusy:
+            self.cancelPendingPicker()
+            if kind == 1:
+                self.openDatePickerNow(curDateKey)
+            else:
+                self.openTimePickerNow(curMinutes)
+            return
+        self.cancelPendingPicker()
+        self.pendingPickerKind = kind
+        self.pendingPickerDateKey = curDateKey
+        self.pendingPickerMinutes = curMinutes
+        if self.uiHandler != null:
+            val r: Runnable = || => {
+                self.flushPendingPicker()
+            }
+            self.pendingPickerRunnable = r
+            self.uiHandler.postDelayed(r, 240 as i64)
+
+    fn flushPendingPicker() -> void:
+        val kind = self.pendingPickerKind
+        if kind == 0:
+            return
+        val dateKey = self.pendingPickerDateKey
+        val minutes = self.pendingPickerMinutes
+        self.cancelPendingPicker()
+        if self.isFinishing() || self.noteSheet == null || !self.noteSheet.isActive():
+            return
+        if kind == 1:
+            self.openDatePickerNow(dateKey)
+        else:
+            self.openTimePickerNow(minutes)
+
+    fn openDatePickerNow(curDateKey: String) -> void:
+        if self.datePicker != null:
+            self.datePicker.open(curDateKey)
+
+    fn openTimePickerNow(curMinutes: i32) -> void:
+        val ctx = self.koraCtx
+        if ctx != null && self.timeDialogId >= 0:
+            val safeMin = (curMinutes >= 0 && curMinutes < 1440) ? curMinutes : DateUtils.currentMinutesOfDay()
+            val del = ctx.pool.getDelegate(self.timeDialogId) as TimePickerDialogDelegate
+            if del != null:
+                del.setTime(ctx, safeMin / 60, safeMin % 60, false)
+            TimePickerDialog.show(ctx, self.timeDialogId)
+
+    override fn onDatePicked(dateKey: String) -> void:
+        if self.noteSheet != null:
+            self.noteSheet.setDraftDate(dateKey)
+
+    fn onTimeConfirmed(hour24: i32, minute: i32) -> void:
+        if self.noteSheet != null:
+            self.noteSheet.setDraftTime(hour24, minute)
+        self.onTimePickerClosed()
 
     override fn onPlainNoteSaved(title: String, body: String, existing: PlainNoteItem) -> void:
         val nowMs = System.currentTimeMillis()
@@ -656,17 +1370,8 @@ class MainActivity extends Activity implements NoteSheetCallback, PlainNoteSheet
             self.store.deletePlainNote(existing.id)
             self.refreshAll()
 
-    override fn onNoteDeleted(existing: NoteItem) -> void:
-        if existing != null:
-            ReminderScheduler.cancel(self, existing.id)
-            self.store.deleteNote(existing.id)
-            ReminderScheduler.scheduleNextCleanup(self)
-            ReminderWidgetProvider.updateAll(self)
-            self.refreshAll()
-
     override fn onLanguageSelected(mode: String) -> void:
         ReminderScheduler.ensureChannel(self)
-        self.updatePermissionBanner()
         ReminderWidgetProvider.updateAll(self)
         self.refreshAll()
 
@@ -694,164 +1399,284 @@ class MainActivity extends Activity implements NoteSheetCallback, PlainNoteSheet
         if rawDelay < (1000 as i64):
             finalDelay = (1000 as i64)
         if finalDelay <= (3600000 as i64):
-            self.postUiRefresh(finalDelay)
-
-    fn postUiRefresh(delayMs: i64) -> void:
-        self.cleanupHandler.postDelayed(|| => {
-            self.refreshAll()
-        }, delayMs)
+            self.cleanupHandler.postDelayed(|| => {
+                self.refreshAll()
+            }, finalDelay)
 
     fn refreshAll() -> void:
+        val ctx = self.koraCtx
+        if ctx == null || self.headerHostId < 0 || self.remListHostId < 0 || self.plainListHostId < 0:
+            return
         ReminderScheduler.runCleanup(self)
-        val t = self.theme
+        val prev = KoraContext.setActive(ctx)
+        defer KoraContext.setActive(prev)
+
+        val ru = I18n.isRuCtx(self)
         val allItems = self.store.getAllNotes()
         val allCount = allItems.size()
         val plainItems = self.store.getAllPlainNotes()
         val plainCount = plainItems.size()
 
-        val ru = I18n.isRuCtx(self)
-        if self.langBtn != null:
-            self.langBtn.setText(I18n.langBadgeText(self))
-        if self.tab0Text != null:
-            if ru:
-                self.tab0Text.setText("Напоминания")
-            else:
-                self.tab0Text.setText("Reminders")
-        if self.tab1Text != null:
-            if ru:
-                self.tab1Text.setText("Заметки")
-            else:
-                self.tab1Text.setText("Notes")
-        if self.emptyTitle != null:
-            if ru:
-                self.emptyTitle.setText("Дел пока нет")
-            else:
-                self.emptyTitle.setText("No reminders yet")
-        if self.emptyHint != null:
-            if ru:
-                self.emptyHint.setText("Нажми +, чтобы добавить напоминание со временем")
-            else:
-                self.emptyHint.setText("Tap + to add a timed reminder")
-        if self.plainEmptyTitle != null:
-            if ru:
-                self.plainEmptyTitle.setText("Заметок пока нет")
-            else:
-                self.plainEmptyTitle.setText("No notes yet")
-        if self.plainEmptyHint != null:
-            if ru:
-                self.plainEmptyHint.setText("Нажми +, чтобы записать мысль или список")
-            else:
-                self.plainEmptyHint.setText("Tap + to jot down a thought or list")
+        if self.navBarDel != null && self.navBarId >= 0:
+            val lbl0 = ru ? "Напоминания" : "Reminders"
+            val lbl1 = ru ? "Заметки" : "Notes"
+            self.navBarDel.setLabels(ctx, self.navBarId, lbl0, lbl1)
+            self.navBarDel.setBadges(ctx, self.navBarId, allCount, plainCount)
+            if self.navBarDel.selectedIndex != self.activeTab:
+                self.navBarDel.setSelected(ctx, self.navBarId, self.activeTab, false)
 
-        if self.activeTab == 0:
-            if ru:
-                self.headerTitle.setText("Напоминания")
-            else:
-                self.headerTitle.setText("Reminder")
-            self.headerSub.setText(DateUtils.dateSubtitleLoc(DateUtils.todayKey(), ru))
-            self.testBellBtn.setVisibility(View.VISIBLE)
-            self.countBadge.setText(JString.valueOf(allCount))
-            var badgeVis = View.GONE
-            if allCount > 0:
-                badgeVis = View.VISIBLE
-            self.countBadge.setVisibility(badgeVis)
-        else:
-            if ru:
-                self.headerTitle.setText("Заметки")
-                self.headerSub.setText("Твои записи")
-            else:
-                self.headerTitle.setText("Notes")
-                self.headerSub.setText("Your notes")
-            self.testBellBtn.setVisibility(View.GONE)
-            self.countBadge.setText(JString.valueOf(plainCount))
-            var pBadgeVis = View.GONE
-            if plainCount > 0:
-                pBadgeVis = View.VISIBLE
-            self.countBadge.setVisibility(pBadgeVis)
+        self.rebuildHeader(ctx, ru)
+        self.rebuildPermissionBanner(ctx, ru)
 
-        # Nav bar active state
-        if self.activeTab == 0:
-            self.tab0PillBg.setVisibility(View.VISIBLE)
-            self.tab0Icon.setTintColor(t.onSecondaryContainer)
-            self.tab0Text.setTextColor(t.onSurface)
-            self.tab0Text.setTypeface(t.fontBold)
-            self.tab1PillBg.setVisibility(View.INVISIBLE)
-            self.tab1Icon.setTintColor(t.onSurfaceVariant)
-            self.tab1Text.setTextColor(t.onSurfaceVariant)
-            self.tab1Text.setTypeface(t.fontRegular)
-        else:
-            self.tab1PillBg.setVisibility(View.VISIBLE)
-            self.tab1Icon.setTintColor(t.onSecondaryContainer)
-            self.tab1Text.setTextColor(t.onSurface)
-            self.tab1Text.setTypeface(t.fontBold)
-            self.tab0PillBg.setVisibility(View.INVISIBLE)
-            self.tab0Icon.setTintColor(t.onSurfaceVariant)
-            self.tab0Text.setTextColor(t.onSurfaceVariant)
-            self.tab0Text.setTypeface(t.fontRegular)
+        ctx.pool.clearChildren(self.remListHostId)
+        ctx.pushParent(self.remListHostId)
+        self.renderReminders(ctx, allItems, ru)
+        ctx.popParent()
 
-        # Render Unified Date-Grouped Timeline on Tab 0
-        self.notesList.removeAllViews()
-        if allCount == 0:
-            self.emptyState.setVisibility(View.VISIBLE)
-        else:
-            self.emptyState.setVisibility(View.GONE)
-            var lastDateKey = ""
-            var i = 0
-            while i < allCount:
-                val note = allItems.get(i) as NoteItem
-                if !note.dateKey.equals(lastDateKey):
-                    lastDateKey = note.dateKey
-                    val secHdr = self.buildDateSectionHeader(note.dateKey, i == 0)
-                    self.notesList.addView(secHdr, LinLp(VgLp.MATCH_PARENT, VgLp.WRAP_CONTENT))
-                val card = self.buildNoteCard(note)
-                val cLp = LinLp(VgLp.MATCH_PARENT, VgLp.WRAP_CONTENT)
-                cLp.bottomMargin = t.dp(10)
-                self.notesList.addView(card, cLp)
-                i += 1
+        ctx.pool.clearChildren(self.plainListHostId)
+        ctx.pushParent(self.plainListHostId)
+        self.renderPlainNotes(ctx, plainItems, ru)
+        ctx.popParent()
 
-        # Render Plain Notes (hybrid 1/2-column Google Keep-style layout) on Tab 1
-        self.renderPlainNotes(plainItems, ru)
-
+        ctx.markDirty(self.rootId, (NodePool.DF_MEASURE | NodePool.DF_LAYOUT | NodePool.DF_DRAW))
+        ctx.requestFrame()
         self.scheduleUiCleanup()
 
-    fn renderPlainNotes(plainItems: ArrayList, ru: bool) -> void:
-        val t = self.theme
-        val count = plainItems.size()
-        self.plainNotesList.removeAllViews()
-        if count == 0:
-            self.plainEmptyState.setVisibility(View.VISIBLE)
+    fn rebuildHeader(ctx: KoraContext, ru: bool) -> void:
+        ctx.pool.clearChildren(self.headerHostId)
+        ctx.pushParent(self.headerHostId)
+        val hdr = KoraLayout.row(ctx, 8.0f, 0.0f, NodePool.AL_SPACE_BETWEEN, NodePool.AL_CENTER, || => {
+            self.buildHeaderContent(ctx, ru)
+        })
+        ctx.pool.setPadding(hdr, ctx.dp(20.0f), ctx.dp(14.0f), ctx.dp(20.0f), ctx.dp(12.0f))
+        ctx.popParent()
+
+    fn buildHeaderContent(ctx: KoraContext, ru: bool) -> void:
+        val txtCol = KoraLayout.column(ctx, 2.0f, 0.0f, NodePool.AL_START, || => {
+            self.buildHeaderLeft(ctx, ru)
+        })
+        KoraLayout.setWeight(ctx, txtCol, 1.0f)
+
+        if self.activeTab == 0:
+            IconButton.create(ctx, Symbol.NOTIFICATIONS_ACTIVE, IconButton.VARIANT_TONAL, Md3eStyle.SIZE_XS, IconButton.WIDTH_DEFAULT, false, true, "Test", || => {
+                self.onTestBellClicked()
+            })
+
+        val langBadge = I18n.langBadgeText(self)
+        Button.create(ctx, langBadge, Button.VARIANT_TONAL, Md3eStyle.SIZE_XS, -1, -1, Button.SHAPE_ROUND, true, || => {
+            self.openLangSheet()
+        })
+
+    fn buildHeaderLeft(ctx: KoraContext, ru: bool) -> void:
+        val remTitle = ru ? "Напоминания" : "Reminder"
+        val noteTitle = ru ? "Заметки" : "Notes"
+        val hTitle = self.activeTab == 0 ? remTitle : noteTitle
+        val remSub = DateUtils.dateSubtitleLoc(DateUtils.todayKey(), ru)
+        val noteSub = ru ? "Твои записи" : "Your notes"
+        val hSub = self.activeTab == 0 ? remSub : noteSub
+        Text.create(ctx, hTitle, Md3eStyle.TYPE_HEADLINE_MEDIUM_EMP, Md3eStyle.ROLE_ON_SURFACE, 1)
+        Text.create(ctx, hSub, Md3eStyle.TYPE_BODY_MEDIUM, Md3eStyle.ROLE_ON_SURFACE_VARIANT, 1)
+
+    fn rebuildPermissionBanner(ctx: KoraContext, ru: bool) -> void:
+        var notifGranted = ReminderScheduler.areNotificationsEnabled(self)
+        if BuildVersion.SDK_INT >= 33 && self.checkSelfPermission("android.permission.POST_NOTIFICATIONS") != PackageManager.PERMISSION_GRANTED:
+            notifGranted = false
+        ctx.pool.clearChildren(self.bannerHostId)
+        if !notifGranted:
+            self.permMode = 1
+        elif !ReminderScheduler.hasExactAlarmPermission(self):
+            self.permMode = 2
+        else:
+            self.permMode = 0
+        if self.permMode == 0:
             return
-        self.plainEmptyState.setVisibility(View.GONE)
+        ctx.pushParent(self.bannerHostId)
+        val bWrap = KoraLayout.column(ctx, 0.0f, 0.0f, NodePool.AL_STRETCH, || => {
+            self.buildPermissionBannerCard(ctx, ru)
+        })
+        ctx.pool.setPadding(bWrap, ctx.dp(16.0f), 0.0f, ctx.dp(16.0f), ctx.dp(8.0f))
+        ctx.popParent()
+
+    fn buildPermissionBannerCard(ctx: KoraContext, ru: bool) -> void:
+        Surface.create(ctx, Md3eStyle.ROLE_TERTIARY_CONTAINER, 20.0f, 0.0f, 0.0f, Md3eStyle.ROLE_OUTLINE_VARIANT, 14.0f, 0, null, || => {
+            self.buildPermissionBannerRow(ctx, ru)
+        })
+
+    fn buildPermissionBannerRow(ctx: KoraContext, ru: bool) -> void:
+        KoraLayout.row(ctx, 10.0f, 0.0f, NodePool.AL_SPACE_BETWEEN, NodePool.AL_CENTER, || => {
+            self.buildPermissionBannerContent(ctx, ru)
+        })
+
+    fn buildPermissionBannerContent(ctx: KoraContext, ru: bool) -> void:
+        val notifMsg = ru ? "Разреши уведомления, чтобы дела приходили вовремя" : "Allow notifications so reminders arrive on time"
+        val alarmMsg = ru ? "Включи «Точные будильники», чтобы уведы не задерживались" : "Enable exact alarms so reminders aren't delayed"
+        val bMsg = self.permMode == 1 ? notifMsg : alarmMsg
+        val mId = Text.create(ctx, bMsg, Md3eStyle.TYPE_BODY_SMALL, Md3eStyle.ROLE_ON_TERTIARY_CONTAINER)
+        KoraLayout.setWeight(ctx, mId, 1.0f)
+        val notifLbl = ru ? "Разрешить" : "Allow"
+        val alarmLbl = ru ? "Включить" : "Enable"
+        val bLbl = self.permMode == 1 ? notifLbl : alarmLbl
+        Button.create(ctx, bLbl, Button.VARIANT_FILLED, Md3eStyle.SIZE_XS, -1, -1, Button.SHAPE_ROUND, true, || => {
+            self.onPermissionClicked()
+        })
+
+    fn renderReminders(ctx: KoraContext, allItems: ArrayList, ru: bool) -> void:
+        val allCount = allItems.size()
+        if allCount == 0:
+            val emptyTitle = ru ? "Дел пока нет" : "No reminders yet"
+            val emptyHint = ru ? "Нажми +, чтобы добавить напоминание со временем" : "Tap + to add a timed reminder"
+            self.buildEmptyState(ctx, Symbol.NOTIFICATIONS_ACTIVE, emptyTitle, emptyHint)
+            return
+        var lastDateKey = ""
+        var i = 0
+        while i < allCount:
+            val note = allItems.get(i) as NoteItem
+            if !note.dateKey.equals(lastDateKey):
+                lastDateKey = note.dateKey
+                self.buildDateGroupHeader(ctx, note.dateKey, i == 0, ru)
+            self.buildReminderCard(ctx, note, ru)
+            i += 1
+
+    fn buildDateGroupHeader(ctx: KoraContext, dateKey: String, isFirst: bool, ru: bool) -> void:
+        val isToday = dateKey.equals(DateUtils.todayKey())
+        val title = DateUtils.dateTitleLoc(dateKey, ru)
+        val chip = DateUtils.dateShortChipLoc(dateKey, ru)
+        val role = isToday ? Md3eStyle.ROLE_PRIMARY : Md3eStyle.ROLE_ON_SURFACE
+        val hdr = KoraLayout.row(ctx, 8.0f, 0.0f, NodePool.AL_SPACE_BETWEEN, NodePool.AL_CENTER, || => {
+            Text.create(ctx, title, Md3eStyle.TYPE_TITLE_MEDIUM_EMP, role)
+            Text.create(ctx, chip, Md3eStyle.TYPE_BODY_SMALL, Md3eStyle.ROLE_ON_SURFACE_VARIANT)
+        })
+        ctx.pool.setPadding(hdr, ctx.dp(4.0f), ctx.dp(isFirst ? 4.0f : 12.0f), ctx.dp(4.0f), ctx.dp(4.0f))
+
+    fn buildReminderCard(ctx: KoraContext, note: NoteItem, ru: bool) -> void:
+        val cardId = Card.filled(ctx, 14.0f, || => {
+            self.openNoteForEdit(note)
+        }, || => {
+            self.buildReminderRow(ctx, note, ru)
+        })
+        ctx.pool.setCornerAll(cardId, ctx.dp(20.0f))
+
+    fn buildReminderRow(ctx: KoraContext, note: NoteItem, ru: bool) -> void:
+        KoraLayout.row(ctx, 12.0f, 0.0f, NodePool.AL_START, NodePool.AL_CENTER, || => {
+            self.buildReminderRowContent(ctx, note, ru)
+        })
+
+    fn buildReminderRowContent(ctx: KoraContext, note: NoteItem, ru: bool) -> void:
+        self.buildReminderTimePill(ctx, note)
+
+        val txtCol = KoraLayout.column(ctx, 2.0f, 0.0f, NodePool.AL_START, || => {
+            self.buildReminderTextCol(ctx, note, ru)
+        })
+        KoraLayout.setWeight(ctx, txtCol, 1.0f)
+
+        val chkState = note.done ? Checkbox.STATE_ON : Checkbox.STATE_OFF
+        Checkbox.create(ctx, chkState, "", true, || => {
+            self.toggleNoteDone(note)
+        })
+
+    fn buildReminderTimePill(ctx: KoraContext, note: NoteItem) -> void:
+        val pillBg = note.done ? Md3eStyle.ROLE_SURFACE_CONTAINER_HIGHEST : Md3eStyle.ROLE_PRIMARY_CONTAINER
+        val pillFg = note.done ? Md3eStyle.ROLE_ON_SURFACE_VARIANT : Md3eStyle.ROLE_ON_PRIMARY_CONTAINER
+        val timeText = DateUtils.formatTime(note.timeMinutes)
+        val pill = Surface.create(ctx, pillBg, 12.0f, 0.0f, 0.0f, Md3eStyle.ROLE_OUTLINE_VARIANT, 0.0f, 0, null, || => {
+            Text.create(ctx, timeText, Md3eStyle.TYPE_LABEL_LARGE_EMP, pillFg, 1, NodePool.AL_CENTER)
+        })
+        ctx.pool.setPadding(pill, ctx.dp(11.0f), ctx.dp(7.0f), ctx.dp(11.0f), ctx.dp(7.0f))
+
+    fn buildReminderTextCol(ctx: KoraContext, note: NoteItem, ru: bool) -> void:
+        val titleRole = note.done ? Md3eStyle.ROLE_ON_SURFACE_VARIANT : Md3eStyle.ROLE_ON_SURFACE
+        Text.create(ctx, note.title, Md3eStyle.TYPE_BODY_LARGE, titleRole)
+        if note.done:
+            Text.create(ctx, self.formatDoneStatus(note.doneAtMs, ru), Md3eStyle.TYPE_BODY_SMALL, Md3eStyle.ROLE_OUTLINE)
+        elif note.stage > 0 && note.stage <= ReminderConst.MAX_REPEATS:
+            val rep = ru ? f"Повтор {note.stage}/{ReminderConst.MAX_REPEATS} · через 10 мин" : f"Repeat {note.stage}/{ReminderConst.MAX_REPEATS} · in 10 min"
+            Text.create(ctx, rep, Md3eStyle.TYPE_LABEL_SMALL_EMP, Md3eStyle.ROLE_PRIMARY)
+
+    fn renderPlainNotes(ctx: KoraContext, plainItems: ArrayList, ru: bool) -> void:
+        val count = plainItems.size()
+        if count == 0:
+            val emptyTitle = ru ? "Заметок пока нет" : "No notes yet"
+            val emptyHint = ru ? "Нажми +, чтобы записать мысль или список" : "Tap + to jot down a thought or list"
+            self.buildEmptyState(ctx, Symbol.DESCRIPTION, emptyTitle, emptyHint)
+            return
         var i = 0
         while i < count:
             val a = plainItems.get(i) as PlainNoteItem
             var paired = false
             if i + 1 < count:
                 val b = plainItems.get(i + 1) as PlainNoteItem
-                if NotesStore.isShortPlainNote(a.title, a.body) and NotesStore.isShortPlainNote(b.title, b.body):
-                    val row = LinearLayout(self)
-                    row.setOrientation(LinearLayout.HORIZONTAL)
-                    val leftCard = self.buildPlainNoteCard(a, true, ru)
-                    val leftLp = LinLp(0, VgLp.MATCH_PARENT, 1.0f)
-                    leftLp.rightMargin = t.dp(5)
-                    row.addView(leftCard, leftLp)
-
-                    val rightCard = self.buildPlainNoteCard(b, true, ru)
-                    val rightLp = LinLp(0, VgLp.MATCH_PARENT, 1.0f)
-                    rightLp.leftMargin = t.dp(5)
-                    row.addView(rightCard, rightLp)
-
-                    val rLp = LinLp(VgLp.MATCH_PARENT, VgLp.WRAP_CONTENT)
-                    rLp.bottomMargin = t.dp(10)
-                    self.plainNotesList.addView(row, rLp)
+                if NotesStore.isShortPlainNote(a.title, a.body) && NotesStore.isShortPlainNote(b.title, b.body):
+                    self.buildPlainNotePair(ctx, a, b, ru)
                     i += 2
                     paired = true
             if !paired:
-                val card = self.buildPlainNoteCard(a, false, ru)
-                val cLp = LinLp(VgLp.MATCH_PARENT, VgLp.WRAP_CONTENT)
-                cLp.bottomMargin = t.dp(10)
-                self.plainNotesList.addView(card, cLp)
+                self.buildPlainNoteCard(ctx, a, ru)
                 i += 1
+
+    fn buildPlainNotePair(ctx: KoraContext, a: PlainNoteItem, b: PlainNoteItem, ru: bool) -> void:
+        val row = KoraLayout.row(ctx, 10.0f, 0.0f, NodePool.AL_START, NodePool.AL_STRETCH, null)
+        ctx.pushParent(row)
+        val c1 = self.buildPlainNoteCard(ctx, a, ru)
+        KoraLayout.setWeight(ctx, c1, 1.0f)
+        val c2 = self.buildPlainNoteCard(ctx, b, ru)
+        KoraLayout.setWeight(ctx, c2, 1.0f)
+        ctx.popParent()
+
+    fn buildPlainNoteCard(ctx: KoraContext, note: PlainNoteItem, ru: bool) -> i32:
+        val cardId = Card.filled(ctx, 14.0f, || => {
+            self.openPlainForEdit(note)
+        }, || => {
+            self.buildPlainNoteCardCol(ctx, note, ru)
+        })
+        ctx.pool.setCornerAll(cardId, ctx.dp(20.0f))
+        return cardId
+
+    fn buildPlainNoteCardCol(ctx: KoraContext, note: PlainNoteItem, ru: bool) -> void:
+        KoraLayout.column(ctx, 6.0f, 0.0f, NodePool.AL_START, || => {
+            self.buildPlainNoteBody(ctx, note, ru)
+        })
+
+    fn buildPlainNoteBody(ctx: KoraContext, note: PlainNoteItem, ru: bool) -> void:
+        val hasTitle = !note.title.isEmpty()
+        val hasBody = !note.body.isEmpty()
+        val ts = self.formatPlainNoteTime(note.updatedAtMs, ru)
+        if hasTitle:
+            Text.create(ctx, note.title, Md3eStyle.TYPE_TITLE_MEDIUM_EMP, Md3eStyle.ROLE_ON_SURFACE, 2)
+        if hasBody:
+            val bodyRole = hasTitle ? Md3eStyle.ROLE_ON_SURFACE_VARIANT : Md3eStyle.ROLE_ON_SURFACE
+            Text.create(ctx, note.body, Md3eStyle.TYPE_BODY_MEDIUM, bodyRole, 5)
+        if !ts.isEmpty():
+            Text.create(ctx, ts, Md3eStyle.TYPE_LABEL_SMALL, Md3eStyle.ROLE_OUTLINE, 1)
+
+    fn buildEmptyState(ctx: KoraContext, symId: i32, title: String, hint: String) -> void:
+        val col = KoraLayout.column(ctx, 10.0f, 0.0f, NodePool.AL_CENTER, null)
+        ctx.pushParent(col)
+        self.buildEmptyStateBody(ctx, symId, title, hint)
+        ctx.popParent()
+        ctx.pool.setPadding(col, ctx.dp(32.0f), ctx.dp(96.0f), ctx.dp(32.0f), ctx.dp(32.0f))
+
+    fn buildEmptyStateBody(ctx: KoraContext, symId: i32, title: String, hint: String) -> void:
+        val box = Surface.create(ctx, Md3eStyle.ROLE_SECONDARY_CONTAINER, 24.0f, 0.0f, 0.0f, Md3eStyle.ROLE_OUTLINE_VARIANT, 0.0f, 0, null, null)
+        ctx.pool.setSize(box, ctx.dp(68.0f), ctx.dp(68.0f))
+        ctx.pushParent(box)
+        val inner = KoraLayout.box(ctx, 0.0f, 68.0f, 68.0f, null)
+        ctx.pool.mainAlign[inner] = NodePool.AL_CENTER
+        ctx.pool.crossAlign[inner] = NodePool.AL_CENTER
+        ctx.pushParent(inner)
+        Icon.create(ctx, symId, 30.0f, false, Md3eStyle.ROLE_ON_SECONDARY_CONTAINER)
+        ctx.popParent()
+        ctx.popParent()
+        Text.create(ctx, title, Md3eStyle.TYPE_TITLE_LARGE_EMP, Md3eStyle.ROLE_ON_SURFACE, 1, NodePool.AL_CENTER)
+        Text.create(ctx, hint, Md3eStyle.TYPE_BODY_MEDIUM, Md3eStyle.ROLE_ON_SURFACE_VARIANT, 2, NodePool.AL_CENTER)
+
+    fn formatDoneStatus(doneAtMs: i64, ru: bool) -> String:
+        if doneAtMs <= (0 as i64):
+            return ru ? "Выполнено" : "Done"
+        val remMs: i64 = (doneAtMs + NotesStore.DONE_EXPIRE_MS) - System.currentTimeMillis()
+        val remMin = ((remMs + (59999 as i64)) / (60000 as i64)) as i32
+        if remMin <= 1:
+            return ru ? "Выполнено · удалится < 1 мин" : "Done · deletes in < 1 min"
+        return ru ? f"Выполнено · удалится через {remMin} мин" : f"Done · deletes in {remMin} min"
 
     fn formatPlainNoteTime(updatedAtMs: i64, ru: bool) -> String:
         if updatedAtMs <= (0 as i64):
@@ -868,210 +1693,8 @@ class MainActivity extends Activity implements NoteSheetCallback, PlainNoteSheet
             return hhmm
         val yesterday = DateUtils.addDaysKey(today, -1)
         if key.equals(yesterday):
-            if ru:
-                return f"Вчера, {hhmm}"
-            return f"Yesterday, {hhmm}"
+            return ru ? f"Вчера, {hhmm}" : f"Yesterday, {hhmm}"
         val sameYear = (y == DateUtils.parseYear(today))
         if ru:
-            if sameYear:
-                return f"{d} {DateUtils.monthNameShortRu(m)}"
-            return f"{d} {DateUtils.monthNameShortRu(m)} {y}"
-        if sameYear:
-            return f"{DateUtils.monthNameShortEn(m)} {d}"
-        return f"{DateUtils.monthNameShortEn(m)} {d}, {y}"
-
-    fn buildPlainNoteCard(note: PlainNoteItem, isHalf: bool, ru: bool) -> View:
-        val t = self.theme
-        val card = LinearLayout(self)
-        card.setOrientation(LinearLayout.VERTICAL)
-        card.setBackground(t.rippleRounded(t.surfaceContainer, 20.0f))
-        card.setPadding(t.dp(14), t.dp(13), t.dp(14), t.dp(12))
-
-        val hasTitle = !note.title.isEmpty()
-        val hasBody = !note.body.isEmpty()
-
-        if hasTitle:
-            val titleTv = TextView(self)
-            titleTv.setText(note.title)
-            if isHalf:
-                titleTv.setTextSize(15.5f)
-            else:
-                titleTv.setTextSize(16.5f)
-            titleTv.setTypeface(t.fontBold)
-            titleTv.setTextColor(t.onSurface)
-            titleTv.setMaxLines(2)
-            titleTv.setEllipsize(TruncateAt.END)
-            titleTv.setIncludeFontPadding(false)
-            val tLp = LinLp(VgLp.MATCH_PARENT, VgLp.WRAP_CONTENT)
-            if hasBody:
-                tLp.bottomMargin = t.dp(6)
-            card.addView(titleTv, tLp)
-
-        if hasBody:
-            val bodyTv = TextView(self)
-            bodyTv.setText(note.body)
-            bodyTv.setTextSize(14.5f)
-            bodyTv.setTypeface(t.fontRegular)
-            if hasTitle:
-                bodyTv.setTextColor(t.onSurfaceVariant)
-            else:
-                bodyTv.setTextColor(t.onSurface)
-            bodyTv.setLineSpacing(t.dpf(2.0f), 1.0f)
-            bodyTv.setMaxLines(5)
-            bodyTv.setEllipsize(TruncateAt.END)
-            bodyTv.setIncludeFontPadding(false)
-            card.addView(bodyTv, LinLp(VgLp.MATCH_PARENT, VgLp.WRAP_CONTENT))
-
-        val spacer = View(self)
-        card.addView(spacer, LinLp(0, 0, 1.0f))
-
-        val ts = self.formatPlainNoteTime(note.updatedAtMs, ru)
-        if !ts.isEmpty():
-            val tsTv = TextView(self)
-            tsTv.setText(ts)
-            tsTv.setTextSize(11.5f)
-            tsTv.setTypeface(t.fontRegular)
-            tsTv.setTextColor(t.outline)
-            tsTv.setIncludeFontPadding(false)
-            val tsLp = LinLp(VgLp.WRAP_CONTENT, VgLp.WRAP_CONTENT)
-            tsLp.topMargin = t.dp(8)
-            card.addView(tsTv, tsLp)
-
-        card.setOnClickListener(|v| => {
-            PlainNoteSheet.show(self, self.theme, note, self)
-        })
-        return card
-
-    fn buildDateSectionHeader(dateKey: String, isFirst: bool) -> View:
-        val t = self.theme
-        val ru = I18n.isRuCtx(self)
-        val row = LinearLayout(self)
-        row.setOrientation(LinearLayout.HORIZONTAL)
-        row.setGravity(Gravity.CENTER_VERTICAL)
-        var topDp = 14
-        if isFirst:
-            topDp = 4
-        row.setPadding(t.dp(4), t.dp(topDp), t.dp(4), t.dp(8))
-
-        val leftTv = TextView(self)
-        leftTv.setText(DateUtils.dateTitleLoc(dateKey, ru))
-        leftTv.setTextSize(17.0f)
-        leftTv.setTypeface(t.fontBold)
-        var titleCol = t.onSurface
-        if dateKey.equals(DateUtils.todayKey()):
-            titleCol = t.primary
-        leftTv.setTextColor(titleCol)
-        row.addView(leftTv, LinLp(0, VgLp.WRAP_CONTENT, 1.0f))
-
-        val rightTv = TextView(self)
-        rightTv.setText(DateUtils.dateShortChipLoc(dateKey, ru))
-        rightTv.setTextSize(12.0f)
-        rightTv.setTypeface(t.fontRegular)
-        rightTv.setTextColor(t.onSurfaceVariant)
-        row.addView(rightTv, LinLp(VgLp.WRAP_CONTENT, VgLp.WRAP_CONTENT))
-        return row
-
-    fn formatDoneStatus(doneAtMs: i64, ru: bool) -> String:
-        if doneAtMs <= (0 as i64):
-            if ru:
-                return "Выполнено"
-            return "Done"
-        val remMs: i64 = (doneAtMs + NotesStore.DONE_EXPIRE_MS) - System.currentTimeMillis()
-        val remMin = ((remMs + (59999 as i64)) / (60000 as i64)) as i32
-        if remMin <= 1:
-            if ru:
-                return "Выполнено · удалится < 1 мин"
-            return "Done · deletes in < 1 min"
-        if ru:
-            return f"Выполнено · удалится через {remMin} мин"
-        return f"Done · deletes in {remMin} min"
-
-    fn buildNoteCard(note: NoteItem) -> View:
-        val t = self.theme
-        val card = LinearLayout(self)
-        card.setOrientation(LinearLayout.HORIZONTAL)
-        card.setGravity(Gravity.CENTER_VERTICAL)
-        var bgCol = t.surfaceContainer
-        if note.done:
-            bgCol = t.surfaceLow
-        card.setBackground(t.rippleRounded(bgCol, 20.0f))
-        card.setPadding(t.dp(14), t.dp(14), t.dp(12), t.dp(14))
-
-        # Time pill
-        val timeTv = TextView(self)
-        timeTv.setText(DateUtils.formatTime(note.timeMinutes))
-        timeTv.setTextSize(13.0f)
-        timeTv.setTypeface(t.fontBold)
-        if note.done:
-            timeTv.setTextColor(t.onSurfaceVariant)
-            timeTv.setBackground(t.rounded(t.surfaceHighest, 12.0f))
-        else:
-            timeTv.setTextColor(t.onPrimaryContainer)
-            timeTv.setBackground(t.rounded(t.primaryContainer, 12.0f))
-        timeTv.setPadding(t.dp(11), t.dp(7), t.dp(11), t.dp(7))
-        val timeLp = LinLp(VgLp.WRAP_CONTENT, VgLp.WRAP_CONTENT)
-        timeLp.rightMargin = t.dp(12)
-        card.addView(timeTv, timeLp)
-
-        # Title + optional repeat status
-        val textCol = LinearLayout(self)
-        textCol.setOrientation(LinearLayout.VERTICAL)
-
-        val titleTv = TextView(self)
-        titleTv.setText(note.title)
-        titleTv.setTextSize(16.0f)
-        titleTv.setTypeface(t.fontRegular)
-        if note.done:
-            titleTv.setTextColor(t.onSurfaceVariant)
-            titleTv.setPaintFlags((titleTv.getPaintFlags() | Paint.STRIKE_THRU_TEXT_FLAG))
-        else:
-            titleTv.setTextColor(t.onSurface)
-        textCol.addView(titleTv, LinLp(VgLp.MATCH_PARENT, VgLp.WRAP_CONTENT))
-
-        val ru = I18n.isRuCtx(self)
-        if note.done:
-            val stTv = TextView(self)
-            stTv.setText(self.formatDoneStatus(note.doneAtMs, ru))
-            stTv.setTextSize(12.0f)
-            stTv.setTypeface(t.fontRegular)
-            stTv.setTextColor(t.outline)
-            val stLp = LinLp(VgLp.WRAP_CONTENT, VgLp.WRAP_CONTENT)
-            stLp.topMargin = t.dp(2)
-            textCol.addView(stTv, stLp)
-        elif note.stage > 0 and note.stage <= ReminderConst.MAX_REPEATS:
-            val stTv = TextView(self)
-            if ru:
-                stTv.setText("Повтор " + JString.valueOf(note.stage) + "/" + JString.valueOf(ReminderConst.MAX_REPEATS) + " · через 10 мин")
-            else:
-                stTv.setText("Repeat " + JString.valueOf(note.stage) + "/" + JString.valueOf(ReminderConst.MAX_REPEATS) + " · in 10 min")
-            stTv.setTextSize(12.0f)
-            stTv.setTypeface(t.fontBold)
-            stTv.setTextColor(t.primary)
-            val stLp = LinLp(VgLp.WRAP_CONTENT, VgLp.WRAP_CONTENT)
-            stLp.topMargin = t.dp(2)
-            textCol.addView(stTv, stLp)
-
-        card.addView(textCol, LinLp(0, VgLp.WRAP_CONTENT, 1.0f))
-
-        # MD3 Rounded Checkbox Hit Target
-        val checkWrap = FrameLayout(self)
-        checkWrap.setBackground(t.rippleBorderless(20.0f))
-        val box = FrameLayout(self)
-        if note.done:
-            box.setBackground(t.rounded(t.primary, 8.0f))
-            box.addView(Md3IconView(self, Md3Icon.KIND_CHECK, t.onPrimary, 2.3f), FrameLp(t.dp(16), t.dp(16), Gravity.CENTER))
-        else:
-            box.setBackground(t.roundedStroke(0x00000000, 8.0f, t.dp(2), t.outline))
-        checkWrap.addView(box, FrameLp(t.dp(24), t.dp(24), Gravity.CENTER))
-
-        checkWrap.setOnClickListener(|v| => {
-            self.toggleNoteDone(note)
-        })
-        val chkLp = LinLp(t.dp(42), t.dp(42))
-        chkLp.leftMargin = t.dp(6)
-        card.addView(checkWrap, chkLp)
-
-        card.setOnClickListener(|v| => {
-            NoteSheet.show(self, self.theme, DateUtils.todayKey(), note, self)
-        })
-        return card
+            return sameYear ? f"{d} {DateUtils.monthNameShortRu(m)}" : f"{d} {DateUtils.monthNameShortRu(m)} {y}"
+        return sameYear ? f"{DateUtils.monthNameShortEn(m)} {d}" : f"{DateUtils.monthNameShortEn(m)} {d}, {y}"

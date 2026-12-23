@@ -1,0 +1,601 @@
+package com.myworks.reminder
+
+import java.lang.String as JString
+import kora:
+    core: KoraContext, NodePool
+    gfx.Symbol
+    layout.KoraLayout
+    md3e: AlertDialogDelegate, BasicAlertDialog, Button, IconButton, Md3eStyle, Surface, Text
+
+interface KoraDatePickedCallback:
+    fn onDatePicked(dateKey: String) -> void
+
+# Borderless RU/EN Material 3 Expressive DatePicker dialog (calendar grid + built-in MD3 numpad)
+class KoraDatePicker:
+    var ctx: KoraContext
+    var dialogId: i32 = -1
+    var bodyHostId: i32 = -1
+    var cb: KoraDatePickedCallback = null
+    var onDismiss: Runnable = null
+    var selectedKey: String = ""
+    var viewYear: i32 = 2026
+    var viewMonth1: i32 = 12
+    var selYear: i32 = 2026
+    var selMonth1: i32 = 12
+    var selDay: i32 = 1
+    var isInputMode: bool = false
+    var inputField: i32 = 0
+    var padBuf: String = ""
+    var clearedField: i32 = -1
+
+    init(ctx: KoraContext, cb: KoraDatePickedCallback):
+        self.ctx = ctx
+        self.cb = cb
+        val today = DateUtils.todayKey()
+        self.selectedKey = today
+        self.selYear = clampYear(DateUtils.parseYear(today))
+        self.selMonth1 = clampMonth(DateUtils.parseMonth1(today))
+        self.selDay = clampDayFor(self.selYear, self.selMonth1, DateUtils.parseDay(today))
+        self.viewYear = self.selYear
+        self.viewMonth1 = self.selMonth1
+
+    static fn clampYear(y: i32) -> i32:
+        if y < 1970:
+            return 1970
+        if y > 2199:
+            return 2199
+        return y
+
+    static fn clampMonth(m: i32) -> i32:
+        if m < 1:
+            return 1
+        if m > 12:
+            return 12
+        return m
+
+    static fn clampRawDay(d: i32) -> i32:
+        if d < 1:
+            return 1
+        if d > 31:
+            return 31
+        return d
+
+    static fn isLeapYear(y: i32) -> bool:
+        return ((y % 4 == 0) && (y % 100 != 0)) || (y % 400 == 0)
+
+    static fn maxDays(year: i32, month1: i32) -> i32:
+        val m = clampMonth(month1)
+        if m == 2:
+            return isLeapYear(year) ? 29 : 28
+        if m == 4 || m == 6 || m == 9 || m == 11:
+            return 30
+        return 31
+
+    static fn clampDayFor(year: i32, month1: i32, day: i32) -> i32:
+        val maxD = maxDays(year, month1)
+        if day < 1:
+            return 1
+        if day > maxD:
+            return maxD
+        return day
+
+    static fn parseSafe(raw: String, fallback: i32) -> i32:
+        if raw == null:
+            return fallback
+        val trimmed = raw.trim()
+        val n = trimmed.length()
+        if n == 0 || n > 4:
+            return fallback
+        var res = 0
+        var i = 0
+        while i < n:
+            val ch = trimmed.charAt(i)
+            if ch < '0' || ch > '9':
+                return fallback
+            res = res * 10 + ((ch - '0') as i32)
+            i += 1
+        return res
+
+    static fn pad4(n: i32) -> String:
+        if n < 10:
+            return f"000{n}"
+        if n < 100:
+            return f"00{n}"
+        if n < 1000:
+            return f"0{n}"
+        return JString.valueOf(n)
+
+    static fn formatHeadline(key: String, ru: bool) -> String:
+        val base = DateUtils.datePickerHeadlineLoc(key, ru)
+        val y = DateUtils.parseYear(key)
+        return ru ? f"{base} {y}" : f"{base}, {y}"
+
+    fn handleDismissed() -> void:
+        if self.onDismiss != null:
+            self.onDismiss.run()
+
+    fn attachDialog() -> i32:
+        val host = KoraLayout.column(ctx, 0.0f, 0.0f, NodePool.AL_STRETCH, null)
+        ctx.pool.setSize(host, ctx.dp(312.0f), -1.0f)
+        self.bodyHostId = host
+        self.rebuildBody()
+        self.dialogId = BasicAlertDialog.create(ctx, host, || => {
+            self.handleDismissed()
+        }, 18.0f)
+        return self.dialogId
+
+    fn open(initialDateKey: String) -> void:
+        var startKey = initialDateKey
+        if startKey == null || startKey.length() != 10:
+            startKey = DateUtils.todayKey()
+        self.selectedKey = startKey
+        self.selYear = clampYear(DateUtils.parseYear(startKey))
+        self.selMonth1 = clampMonth(DateUtils.parseMonth1(startKey))
+        self.selDay = clampDayFor(self.selYear, self.selMonth1, DateUtils.parseDay(startKey))
+        self.viewYear = self.selYear
+        self.viewMonth1 = self.selMonth1
+        self.isInputMode = false
+        self.inputField = 0
+        self.padBuf = ""
+        self.clearedField = -1
+        self.rebuildBody()
+        BasicAlertDialog.show(ctx, self.dialogId)
+
+    fn dismiss() -> void:
+        BasicAlertDialog.dismiss(ctx, self.dialogId)
+
+    fn isVisible() -> bool:
+        return self.dialogId >= 0 && ctx.pool.hasFlag(self.dialogId, NodePool.NF_VISIBLE)
+
+    fn isActive() -> bool:
+        if self.dialogId < 0 || !ctx.pool.isValid(self.dialogId):
+            return false
+        val del = ctx.pool.getDelegate(self.dialogId) as AlertDialogDelegate
+        return del != null && del.visible
+
+    fn rebuildBody() -> void:
+        if self.bodyHostId < 0 || !ctx.pool.isValid(self.bodyHostId):
+            return
+        val prev = KoraContext.setActive(ctx)
+        defer KoraContext.setActive(prev)
+        ctx.pool.clearChildren(self.bodyHostId)
+        val ru = I18n.isRuCtx(ctx.androidContext)
+
+        ctx.pushParent(self.bodyHostId)
+        KoraLayout.column(ctx, 10.0f, 0.0f, NodePool.AL_STRETCH, || => {
+            self.buildDialogBody(ru)
+        })
+        ctx.popParent()
+        ctx.markDirty(self.bodyHostId, (NodePool.DF_MEASURE | NodePool.DF_LAYOUT | NodePool.DF_DRAW))
+        if self.dialogId >= 0:
+            ctx.markDirty(self.dialogId, (NodePool.DF_MEASURE | NodePool.DF_LAYOUT | NodePool.DF_DRAW))
+        ctx.requestFrame()
+
+    fn buildDialogBody(ru: bool) -> void:
+        KoraLayout.row(ctx, 8.0f, 0.0f, NodePool.AL_SPACE_BETWEEN, NodePool.AL_CENTER, || => {
+            self.buildDialogHeader(ru)
+        })
+
+        if self.isInputMode:
+            self.buildNumpadContent(ru)
+        else:
+            self.buildCalendarContent(ru)
+
+        KoraLayout.row(ctx, 6.0f, 0.0f, NodePool.AL_SPACE_BETWEEN, NodePool.AL_CENTER, || => {
+            self.buildDialogActions(ru)
+        })
+
+    fn buildDialogHeader(ru: bool) -> void:
+        val left = KoraLayout.column(ctx, 2.0f, 0.0f, NodePool.AL_START, || => {
+            self.buildDialogHeaderLeft(ru)
+        })
+        KoraLayout.setWeight(ctx, left, 1.0f)
+        val togIcon = self.isInputMode ? Symbol.CALENDAR_MONTH : Symbol.KEYBOARD
+        IconButton.create(ctx, togIcon, IconButton.VARIANT_TONAL, Md3eStyle.SIZE_S, IconButton.WIDTH_DEFAULT, false, true, "Mode", || => {
+            self.toggleMode()
+        })
+
+    fn buildDialogHeaderLeft(ru: bool) -> void:
+        val supIn = ru ? "Ввод даты" : "Enter date"
+        val supCal = ru ? "Выбор даты" : "Select date"
+        val sup = self.isInputMode ? supIn : supCal
+        Text.create(ctx, sup, Md3eStyle.TYPE_LABEL_MEDIUM, Md3eStyle.ROLE_ON_SURFACE_VARIANT)
+        Text.create(ctx, formatHeadline(self.selectedKey, ru), Md3eStyle.TYPE_HEADLINE_SMALL_EMP, Md3eStyle.ROLE_ON_SURFACE)
+
+    fn buildDialogActions(ru: bool) -> void:
+        val todayLbl = ru ? "Сегодня" : "Today"
+        Button.create(ctx, todayLbl, Button.VARIANT_TEXT, Md3eStyle.SIZE_XS, -1, -1, Button.SHAPE_ROUND, true, || => {
+            self.jumpToToday()
+        })
+        KoraLayout.row(ctx, 4.0f, 0.0f, NodePool.AL_END, NodePool.AL_CENTER, || => {
+            self.buildDialogRightActions(ru)
+        })
+
+    fn buildDialogRightActions(ru: bool) -> void:
+        val cancelLbl = ru ? "Отмена" : "Cancel"
+        val okLbl = ru ? "ОК" : "OK"
+        Button.create(ctx, cancelLbl, Button.VARIANT_TEXT, Md3eStyle.SIZE_XS, -1, -1, Button.SHAPE_ROUND, true, || => {
+            self.dismiss()
+        })
+        Button.create(ctx, okLbl, Button.VARIANT_FILLED, Md3eStyle.SIZE_XS, -1, -1, Button.SHAPE_ROUND, true, || => {
+            self.confirm()
+        })
+
+    fn buildCalendarContent(ru: bool) -> void:
+        val y = self.viewYear
+        val m = self.viewMonth1
+        val today = DateUtils.todayKey()
+        val totalDays = DateUtils.daysInMonth(y, m)
+        val offset = DateUtils.firstWeekdayMon0(y, m)
+        val monthTitle = DateUtils.monthTitleLoc(y, m, ru)
+
+        KoraLayout.row(ctx, 4.0f, 0.0f, NodePool.AL_SPACE_BETWEEN, NodePool.AL_CENTER, || => {
+            self.buildMonthNav(monthTitle)
+        })
+
+        KoraLayout.row(ctx, 2.0f, 0.0f, NodePool.AL_SPACE_EVENLY, NodePool.AL_CENTER, || => {
+            self.buildWeekdayCells(ru)
+        })
+
+        var rowIdx = 0
+        while rowIdx < 6:
+            val wRow = KoraLayout.row(ctx, 2.0f, 0.0f, NodePool.AL_SPACE_EVENLY, NodePool.AL_CENTER, null)
+            ctx.pushParent(wRow)
+            self.buildWeekRowCells(rowIdx, y, m, offset, totalDays, today)
+            ctx.popParent()
+            rowIdx += 1
+
+    fn buildMonthNav(monthTitle: String) -> void:
+        IconButton.create(ctx, Symbol.CHEVRON_LEFT, IconButton.VARIANT_STANDARD, Md3eStyle.SIZE_XS, IconButton.WIDTH_DEFAULT, false, true, "Prev", || => {
+            self.shiftMonth(-1)
+        })
+        val lbl = Text.create(ctx, monthTitle, Md3eStyle.TYPE_TITLE_SMALL_EMP, Md3eStyle.ROLE_ON_SURFACE, 1, NodePool.AL_CENTER)
+        KoraLayout.setWeight(ctx, lbl, 1.0f)
+        IconButton.create(ctx, Symbol.CHEVRON_RIGHT, IconButton.VARIANT_STANDARD, Md3eStyle.SIZE_XS, IconButton.WIDTH_DEFAULT, false, true, "Next", || => {
+            self.shiftMonth(1)
+        })
+
+    fn weekdayLabel(wi: i32, ru: bool) -> String:
+        if ru:
+            if wi == 0:
+                return "Пн"
+            if wi == 1:
+                return "Вт"
+            if wi == 2:
+                return "Ср"
+            if wi == 3:
+                return "Чт"
+            if wi == 4:
+                return "Пт"
+            if wi == 5:
+                return "Сб"
+            return "Вс"
+        if wi == 0:
+            return "Mon"
+        if wi == 1:
+            return "Tue"
+        if wi == 2:
+            return "Wed"
+        if wi == 3:
+            return "Thu"
+        if wi == 4:
+            return "Fri"
+        if wi == 5:
+            return "Sat"
+        return "Sun"
+
+    fn buildWeekdayCells(ru: bool) -> void:
+        var wi = 0
+        while wi < 7:
+            val wRole = wi >= 5 ? Md3eStyle.ROLE_PRIMARY : Md3eStyle.ROLE_ON_SURFACE_VARIANT
+            val wText = self.weekdayLabel(wi, ru)
+            val cell = KoraLayout.box(ctx, 0.0f, 38.0f, 22.0f, || => {
+                Text.create(ctx, wText, Md3eStyle.TYPE_LABEL_SMALL_EMP, wRole, 1, NodePool.AL_CENTER)
+            })
+            ctx.pool.mainAlign[cell] = NodePool.AL_CENTER
+            ctx.pool.crossAlign[cell] = NodePool.AL_CENTER
+            wi += 1
+
+    fn buildWeekRowCells(rowIdx: i32, y: i32, m: i32, offset: i32, totalDays: i32, today: String) -> void:
+        var colIdx = 0
+        while colIdx < 7:
+            val dayNum = (rowIdx * 7 + colIdx) - offset + 1
+            if dayNum >= 1 && dayNum <= totalDays:
+                self.buildDayCell(dayNum, y, m, today)
+            else:
+                KoraLayout.spacer(ctx, 38.0f, 36.0f, 0.0f)
+            colIdx += 1
+
+    fn buildDayCell(dayNum: i32, y: i32, m: i32, today: String) -> void:
+        val key = DateUtils.dateKey(y, m, dayNum)
+        val isSel = key.equals(self.selectedKey)
+        val isToday = key.equals(today)
+        var bgRole = Md3eStyle.ROLE_TRANSPARENT
+        var fgRole = Md3eStyle.ROLE_ON_SURFACE
+        var tRole = Md3eStyle.TYPE_BODY_MEDIUM
+        if isSel:
+            bgRole = Md3eStyle.ROLE_PRIMARY
+            fgRole = Md3eStyle.ROLE_ON_PRIMARY
+            tRole = Md3eStyle.TYPE_LABEL_LARGE_EMP
+        elif isToday:
+            bgRole = Md3eStyle.ROLE_PRIMARY_CONTAINER
+            fgRole = Md3eStyle.ROLE_ON_PRIMARY_CONTAINER
+            tRole = Md3eStyle.TYPE_LABEL_LARGE_EMP
+        val dLabel = JString.valueOf(dayNum)
+        val sId = Surface.create(ctx, bgRole, 19.0f, 0.0f, 0.0f, Md3eStyle.ROLE_OUTLINE_VARIANT, 0.0f, 0, || => {
+            self.selectDay(key)
+        }, null)
+        ctx.pool.setSize(sId, ctx.dp(38.0f), ctx.dp(36.0f))
+        ctx.pushParent(sId)
+        val inner = KoraLayout.box(ctx, 0.0f, 38.0f, 36.0f, null)
+        ctx.pool.mainAlign[inner] = NodePool.AL_CENTER
+        ctx.pool.crossAlign[inner] = NodePool.AL_CENTER
+        ctx.pushParent(inner)
+        Text.create(ctx, dLabel, tRole, fgRole, 1, NodePool.AL_CENTER)
+        ctx.popParent()
+        ctx.popParent()
+
+    fn fieldDisplay(fieldIdx: i32) -> String:
+        if self.inputField == fieldIdx:
+            if self.padBuf.length() > 0:
+                if fieldIdx == 2:
+                    var s = self.padBuf
+                    while s.length() < 4:
+                        s = s + "_"
+                    return s
+                return self.padBuf + "_"
+            if self.clearedField == fieldIdx:
+                return fieldIdx == 2 ? "____" : "__"
+        if fieldIdx == 0:
+            return DateUtils.pad2(self.selDay)
+        if fieldIdx == 1:
+            return DateUtils.pad2(self.selMonth1)
+        return pad4(self.selYear)
+
+    fn buildNumpadContent(ru: bool) -> void:
+        KoraLayout.row(ctx, 6.0f, 0.0f, NodePool.AL_CENTER, NodePool.AL_END, || => {
+            self.buildFieldPills(ru)
+        })
+
+        KoraLayout.column(ctx, 6.0f, 0.0f, NodePool.AL_STRETCH, || => {
+            self.buildNumpadRows()
+        })
+
+    fn buildFieldPills(ru: bool) -> void:
+        val dayLbl = ru ? "День" : "Day"
+        val monthLbl = ru ? "Месяц" : "Month"
+        val yearLbl = ru ? "Год" : "Year"
+        self.buildFieldPill(dayLbl, 0, 1.0f)
+        Text.create(ctx, ".", Md3eStyle.TYPE_HEADLINE_SMALL_EMP, Md3eStyle.ROLE_ON_SURFACE_VARIANT)
+        self.buildFieldPill(monthLbl, 1, 1.0f)
+        Text.create(ctx, ".", Md3eStyle.TYPE_HEADLINE_SMALL_EMP, Md3eStyle.ROLE_ON_SURFACE_VARIANT)
+        self.buildFieldPill(yearLbl, 2, 1.45f)
+
+    fn buildNumpadRows() -> void:
+        var r = 0
+        while r < 4:
+            val rowNum = r
+            KoraLayout.row(ctx, 6.0f, 0.0f, NodePool.AL_CENTER, NodePool.AL_CENTER, || => {
+                self.buildNumpadRow(rowNum)
+            })
+            r += 1
+
+    fn buildNumpadRow(r: i32) -> void:
+        var c = 0
+        while c < 3:
+            val slot = r * 3 + c
+            if slot < 9:
+                val digit = slot + 1
+                val kId = self.buildKey(JString.valueOf(digit), Md3eStyle.ROLE_SURFACE_CONTAINER_HIGHEST, Md3eStyle.ROLE_ON_SURFACE, || => {
+                    self.onDigit(digit)
+                })
+                KoraLayout.setWeight(ctx, kId, 1.0f)
+            elif slot == 9:
+                val cId = self.buildKey("C", Md3eStyle.ROLE_SURFACE_CONTAINER, Md3eStyle.ROLE_ON_SURFACE_VARIANT, || => {
+                    self.onClear()
+                })
+                KoraLayout.setWeight(ctx, cId, 1.0f)
+            elif slot == 10:
+                val zId = self.buildKey("0", Md3eStyle.ROLE_SURFACE_CONTAINER_HIGHEST, Md3eStyle.ROLE_ON_SURFACE, || => {
+                    self.onDigit(0)
+                })
+                KoraLayout.setWeight(ctx, zId, 1.0f)
+            else:
+                val bId = self.buildKey("⌫", Md3eStyle.ROLE_SECONDARY_CONTAINER, Md3eStyle.ROLE_ON_SECONDARY_CONTAINER, || => {
+                    self.onBackspace()
+                })
+                KoraLayout.setWeight(ctx, bId, 1.0f)
+            c += 1
+
+    fn buildFieldPill(label: String, fieldIdx: i32, weight: f32) -> void:
+        val active = self.inputField == fieldIdx
+        val bgRole = active ? Md3eStyle.ROLE_PRIMARY_CONTAINER : Md3eStyle.ROLE_SURFACE_CONTAINER_HIGHEST
+        val fgRole = active ? Md3eStyle.ROLE_ON_PRIMARY_CONTAINER : Md3eStyle.ROLE_ON_SURFACE
+        val display = self.fieldDisplay(fieldIdx)
+        val col = KoraLayout.column(ctx, 4.0f, 0.0f, NodePool.AL_CENTER, null)
+        ctx.pushParent(col)
+        self.buildFieldPillInner(label, fieldIdx, bgRole, fgRole, display)
+        ctx.popParent()
+        KoraLayout.setWeight(ctx, col, weight)
+
+    fn buildFieldPillInner(label: String, fieldIdx: i32, bgRole: i32, fgRole: i32, display: String) -> void:
+        Text.create(ctx, label, Md3eStyle.TYPE_LABEL_SMALL_EMP, Md3eStyle.ROLE_ON_SURFACE_VARIANT, 1, NodePool.AL_CENTER)
+        val box = Surface.create(ctx, bgRole, 16.0f, 0.0f, 0.0f, Md3eStyle.ROLE_OUTLINE_VARIANT, 0.0f, 0, || => {
+            self.selectField(fieldIdx)
+        }, null)
+        ctx.pool.setSize(box, -2.0f, ctx.dp(48.0f))
+        ctx.pushParent(box)
+        val inner = KoraLayout.row(ctx, 0.0f, 0.0f, NodePool.AL_CENTER, NodePool.AL_CENTER, null)
+        ctx.pool.setSize(inner, -2.0f, ctx.dp(48.0f))
+        ctx.pushParent(inner)
+        Text.create(ctx, display, Md3eStyle.TYPE_TITLE_LARGE_EMP, fgRole, 1, NodePool.AL_CENTER)
+        ctx.popParent()
+        ctx.popParent()
+
+    fn buildKey(label: String, bgRole: i32, fgRole: i32, onClick: Runnable) -> i32:
+        val sId = Surface.create(ctx, bgRole, 22.0f, 0.0f, 0.0f, Md3eStyle.ROLE_OUTLINE_VARIANT, 0.0f, 0, onClick, null)
+        ctx.pool.setSize(sId, -1.0f, ctx.dp(44.0f))
+        ctx.pushParent(sId)
+        val inner = KoraLayout.row(ctx, 0.0f, 0.0f, NodePool.AL_CENTER, NodePool.AL_CENTER, null)
+        ctx.pool.setSize(inner, -2.0f, ctx.dp(44.0f))
+        ctx.pushParent(inner)
+        Text.create(ctx, label, Md3eStyle.TYPE_TITLE_MEDIUM_EMP, fgRole, 1, NodePool.AL_CENTER)
+        ctx.popParent()
+        ctx.popParent()
+        return sId
+
+    fn commitPartialInput() -> void:
+        if self.padBuf.length() == 0:
+            self.clearedField = -1
+            return
+        if self.inputField == 0:
+            self.selDay = clampRawDay(parseSafe(self.padBuf, self.selDay))
+        elif self.inputField == 1:
+            self.selMonth1 = clampMonth(parseSafe(self.padBuf, self.selMonth1))
+        else:
+            val v = parseSafe(self.padBuf, -1)
+            if v >= 1970 && v <= 2199:
+                self.selYear = v
+        self.padBuf = ""
+        self.clearedField = -1
+
+    fn commitFields(clampDayNow: bool) -> void:
+        self.selYear = clampYear(self.selYear)
+        self.selMonth1 = clampMonth(self.selMonth1)
+        val safeDay = clampDayFor(self.selYear, self.selMonth1, self.selDay)
+        if clampDayNow:
+            self.selDay = safeDay
+        self.selectedKey = DateUtils.dateKey(self.selYear, self.selMonth1, safeDay)
+        self.viewYear = self.selYear
+        self.viewMonth1 = self.selMonth1
+
+    fn selectField(fieldIdx: i32) -> void:
+        if fieldIdx == self.inputField:
+            return
+        self.commitPartialInput()
+        self.inputField = fieldIdx
+        self.commitFields(false)
+        self.rebuildBody()
+
+    fn onDigit(d: i32) -> void:
+        if d < 0 || d > 9:
+            return
+        self.clearedField = -1
+        if self.inputField == 0:
+            if self.padBuf.length() == 0:
+                if d >= 4:
+                    self.selDay = d
+                    self.padBuf = ""
+                    self.inputField = 1
+                    self.commitFields(false)
+                else:
+                    self.padBuf = JString.valueOf(d)
+            else:
+                self.selDay = clampRawDay(parseSafe(self.padBuf, 0) * 10 + d)
+                self.padBuf = ""
+                self.inputField = 1
+                self.commitFields(false)
+        elif self.inputField == 1:
+            if self.padBuf.length() == 0:
+                if d >= 2:
+                    self.selMonth1 = d
+                    self.padBuf = ""
+                    self.inputField = 2
+                    self.commitFields(false)
+                else:
+                    self.padBuf = JString.valueOf(d)
+            else:
+                self.selMonth1 = clampMonth(parseSafe(self.padBuf, 0) * 10 + d)
+                self.padBuf = ""
+                self.inputField = 2
+                self.commitFields(false)
+        else:
+            if self.padBuf.length() < 4:
+                self.padBuf = self.padBuf + JString.valueOf(d)
+            if self.padBuf.length() == 4:
+                self.selYear = clampYear(parseSafe(self.padBuf, self.selYear))
+                self.padBuf = ""
+                self.commitFields(true)
+        self.rebuildBody()
+
+    fn onClear() -> void:
+        self.padBuf = ""
+        self.clearedField = self.inputField
+        self.rebuildBody()
+
+    fn onBackspace() -> void:
+        self.clearedField = -1
+        val len = self.padBuf.length()
+        if len > 0:
+            self.padBuf = self.padBuf.substring(0, len - 1)
+        elif self.inputField > 0:
+            self.inputField = self.inputField - 1
+        self.rebuildBody()
+
+    fn toggleMode() -> void:
+        if !self.isInputMode:
+            self.isInputMode = true
+            self.padBuf = ""
+            self.clearedField = -1
+            self.inputField = 0
+        else:
+            self.isInputMode = false
+            self.commitPartialInput()
+            self.commitFields(true)
+        self.rebuildBody()
+
+    fn shiftMonth(delta: i32) -> void:
+        var m = self.viewMonth1 + delta
+        var y = self.viewYear
+        if m < 1:
+            m = 12
+            y -= 1
+        elif m > 12:
+            m = 1
+            y += 1
+        if y < 1970 || y > 2199:
+            return
+        self.viewYear = y
+        self.viewMonth1 = m
+        self.rebuildBody()
+
+    fn selectDay(key: String) -> void:
+        self.selectedKey = key
+        self.selYear = clampYear(DateUtils.parseYear(key))
+        self.selMonth1 = clampMonth(DateUtils.parseMonth1(key))
+        self.selDay = clampDayFor(self.selYear, self.selMonth1, DateUtils.parseDay(key))
+        self.rebuildBody()
+
+    fn jumpToToday() -> void:
+        val today = DateUtils.todayKey()
+        self.selectedKey = today
+        self.selYear = clampYear(DateUtils.parseYear(today))
+        self.selMonth1 = clampMonth(DateUtils.parseMonth1(today))
+        self.selDay = clampDayFor(self.selYear, self.selMonth1, DateUtils.parseDay(today))
+        self.viewYear = self.selYear
+        self.viewMonth1 = self.selMonth1
+        self.padBuf = ""
+        self.clearedField = -1
+        self.rebuildBody()
+
+    fn confirm() -> void:
+        if self.isInputMode:
+            self.commitPartialInput()
+            self.commitFields(true)
+        self.dismiss()
+        if self.cb != null:
+            self.cb.onDatePicked(self.selectedKey)
+
+test "kora date picker validates and clamps dates":
+    assert KoraDatePicker.clampYear(1900) == 1970
+    assert KoraDatePicker.clampYear(2300) == 2199
+    assert KoraDatePicker.isLeapYear(2028) == true
+    assert KoraDatePicker.isLeapYear(2026) == false
+    assert KoraDatePicker.isLeapYear(1900) == false
+    assert KoraDatePicker.isLeapYear(2000) == true
+    assert KoraDatePicker.maxDays(2028, 2) == 29
+    assert KoraDatePicker.maxDays(2026, 2) == 28
+    assert KoraDatePicker.clampDayFor(2026, 2, 31) == 28
+    assert KoraDatePicker.clampDayFor(2028, 2, 31) == 29
+    assert KoraDatePicker.parseSafe("2029", 2026) == 2029
+    assert KoraDatePicker.pad4(2029).equals("2029")

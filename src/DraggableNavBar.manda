@@ -1,0 +1,316 @@
+package com.myworks.reminder
+
+import android.graphics: Canvas, Paint, RectF
+import java.lang: Math, String as JString, System
+import kora:
+    core: KoraContext, NodeDelegate, NodePool, Size2i
+    gfx.KoraIcons
+    md3e.NavIndexCallback
+    tokens.ColorArgb
+
+# Borderless MD3 Expressive floating pill nav bar with dynamic pill width and finger dragging
+class DraggableNavBarDelegate implements NodeDelegate:
+    var label0: String = "Напоминания"
+    var label1: String = "Заметки"
+    var icon0: i32 = 0
+    var icon1: i32 = 0
+    var badge0: i32 = 0
+    var badge1: i32 = 0
+    var selectedIndex: i32 = 0
+    var onSelect: NavIndexCallback = null
+
+    var pos: f32 = 0.0f
+    var vel: f32 = 0.0f
+    var targetPos: f32 = 0.0f
+    var animating: bool = false
+
+    var dragging: bool = false
+    var pressedDown: bool = false
+    var downX: f32 = 0.0f
+    var lastX: f32 = 0.0f
+    var lastNs: i64 = 0 as i64
+    var velX: f32 = 0.0f
+    var grabOffsetX: f32 = 0.0f
+    var lastW: f32 = 0.0f
+    var lastH: f32 = 0.0f
+    var lastTabW: f32 = 0.0f
+    var dragStretch: f32 = 0.0f
+
+    var bgPaint: Paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    var pillPaint: Paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    var labelPaint: Paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    var badgePaint: Paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    var badgeTextPaint: Paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    var barRect: RectF = RectF()
+    var pillRect: RectF = RectF()
+    var badgeRect: RectF = RectF()
+
+    init(label0: String, label1: String, icon0: i32, icon1: i32, initialIndex: i32, onSelect: NavIndexCallback):
+        self.label0 = label0
+        self.label1 = label1
+        self.icon0 = icon0
+        self.icon1 = icon1
+        self.selectedIndex = initialIndex == 1 ? 1 : 0
+        self.pos = self.selectedIndex as f32
+        self.targetPos = self.pos
+        self.onSelect = onSelect
+        bgPaint.setStyle(Paint.Style.FILL)
+        pillPaint.setStyle(Paint.Style.FILL)
+        badgePaint.setStyle(Paint.Style.FILL)
+        labelPaint.setTextAlign(Paint.Align.CENTER)
+        badgeTextPaint.setTextAlign(Paint.Align.CENTER)
+
+    fn clampF(v: f32, lo: f32, hi: f32) -> f32:
+        if v < lo:
+            return lo
+        if v > hi:
+            return hi
+        return v
+
+    fn computeTabW(ctx: KoraContext, barW: f32) -> f32:
+        val pad = ctx.dp(6.0f)
+        val inner = barW - pad * 2.0f
+        if inner <= 1.0f:
+            return 1.0f
+        return inner * 0.5f
+
+    fn pillCenterX(ctx: KoraContext, p: f32, barW: f32) -> f32:
+        val pad = ctx.dp(6.0f)
+        val tabW = computeTabW(ctx, barW)
+        return pad + tabW * 0.5f + p * tabW
+
+    fn setLabels(ctx: KoraContext, nodeId: i32, l0: String, l1: String) -> void:
+        if label0.equals(l0) && label1.equals(l1):
+            return
+        self.label0 = l0
+        self.label1 = l1
+        if ctx != null && nodeId >= 0:
+            ctx.markDirty(nodeId, (NodePool.DF_MEASURE | NodePool.DF_LAYOUT | NodePool.DF_DRAW))
+
+    fn setBadges(ctx: KoraContext, nodeId: i32, b0: i32, b1: i32) -> void:
+        val c0 = b0 > 0 ? b0 : 0
+        val c1 = b1 > 0 ? b1 : 0
+        if badge0 == c0 && badge1 == c1:
+            return
+        self.badge0 = c0
+        self.badge1 = c1
+        if ctx != null && nodeId >= 0:
+            ctx.markDirty(nodeId, NodePool.DF_DRAW)
+
+    fn setSelected(ctx: KoraContext, nodeId: i32, index: i32, animate: bool) -> void:
+        val clean = index == 1 ? 1 : 0
+        if dragging:
+            self.selectedIndex = clean
+            return
+        self.selectedIndex = clean
+        if animate:
+            self.animateTo(ctx, nodeId, clean, self.vel)
+        else:
+            self.pos = clean as f32
+            self.targetPos = self.pos
+            self.vel = 0.0f
+            self.animating = false
+            if ctx != null && nodeId >= 0:
+                ctx.markDirty(nodeId, NodePool.DF_DRAW)
+
+    fn animateTo(ctx: KoraContext, nodeId: i32, targetIdx: i32, initVel: f32) -> void:
+        self.targetPos = targetIdx as f32
+        self.vel = clampF(initVel, -6.5f, 6.5f)
+        self.animating = true
+        if ctx != null && nodeId >= 0:
+            ctx.markDirty(nodeId, NodePool.DF_DRAW)
+            ctx.requestTick(nodeId)
+
+    @kora_measure
+    override fn onMeasure(ctx: KoraContext, nodeId: i32, wBounds: i64, hBounds: i64) -> i64:
+        ctx.typeScale.applyToPaint(labelPaint, ctx.typeScale.labelMediumEmphasized, ctx.density, ctx.fontScale)
+        val lw0 = labelPaint.measureText(label0)
+        val lw1 = labelPaint.measureText(label1)
+        val maxLw = lw0 > lw1 ? lw0 : lw1
+        val minTab = ctx.dp(116.0f)
+        val wantTab = maxLw + ctx.dp(44.0f)
+        val tabW = wantTab > minTab ? wantTab : minTab
+        val barPad = ctx.dp(6.0f)
+        val desiredW = tabW * 2.0f + barPad * 2.0f
+        val wMax = wBounds as i32
+        val maxAvail = wMax < 1073741823 ? (wMax as f32) : ctx.dp(360.0f)
+        val w = (desiredW < maxAvail ? desiredW : maxAvail) as i32
+        val h = ctx.dp(68.0f) as i32
+        return Size2i.of(w, h)
+
+    override fn onLayout(ctx: KoraContext, nodeId: i32, w: i32, h: i32) -> void:
+        self.lastW = w as f32
+        self.lastH = h as f32
+        self.lastTabW = computeTabW(ctx, self.lastW)
+
+    @kora_draw
+    override fn onDraw(ctx: KoraContext, nodeId: i32, canvas: Canvas, w: f32, h: f32) -> void:
+        if canvas == null || w <= 0.0f || h <= 0.0f:
+            return
+        self.lastW = w
+        self.lastH = h
+        val pad = ctx.dp(6.0f)
+        val tabW = computeTabW(ctx, w)
+        self.lastTabW = tabW
+        val barR = h * 0.5f
+
+        val bg = ctx.dark ? ctx.colors.surfaceContainer : ctx.colors.surfaceContainerHigh
+        bgPaint.setColor(bg)
+        barRect.left = 0.0f
+        barRect.top = 0.0f
+        barRect.right = w
+        barRect.bottom = h
+        canvas.drawRoundRect(barRect, barR, barR, bgPaint)
+
+        # Active pill expands slightly with drag/spring velocity for tactile MD3e feel
+        val speedStretch = clampF(Math.abs(vel) * 0.018f + dragStretch, 0.0f, 0.07f)
+        val pillW = tabW * (1.0f + speedStretch)
+        val pillH = h - pad * 2.0f
+        val pillR = pillH * 0.5f
+        val cxRaw = pad + tabW * 0.5f + pos * tabW
+        val minCx = pad + pillW * 0.5f
+        val maxCx = w - pad - pillW * 0.5f
+        val pillCx = maxCx >= minCx ? clampF(cxRaw, minCx, maxCx) : w * 0.5f
+
+        pillPaint.setColor(ctx.colors.secondaryContainer)
+        pillRect.left = pillCx - pillW * 0.5f
+        pillRect.top = pad
+        pillRect.right = pillCx + pillW * 0.5f
+        pillRect.bottom = h - pad
+        canvas.drawRoundRect(pillRect, pillR, pillR, pillPaint)
+
+        ctx.typeScale.applyToPaint(labelPaint, ctx.typeScale.labelMediumEmphasized, ctx.density, ctx.fontScale)
+        ctx.typeScale.applyToPaint(badgeTextPaint, ctx.typeScale.labelSmallEmphasized, ctx.density, ctx.fontScale)
+        val fm = labelPaint.getFontMetrics()
+        val cy = h * 0.5f
+        val iconY = cy - ctx.dp(9.0f)
+        val iconSz = ctx.dp(22.0f)
+        val labelY = (cy + ctx.dp(13.0f)) - (fm.ascent + fm.descent) * 0.5f
+
+        self.drawTab(ctx, canvas, 0, pad + tabW * 0.5f, iconY, iconSz, labelY, icon0, label0, badge0)
+        self.drawTab(ctx, canvas, 1, pad + tabW * 1.5f, iconY, iconSz, labelY, icon1, label1, badge1)
+
+    fn drawTab(ctx: KoraContext, canvas: Canvas, idx: i32, tabCx: f32, iconY: f32, iconSz: f32, labelY: f32, symId: i32, label: String, badge: i32) -> void:
+        val focus = clampF(1.0f - Math.abs(pos - (idx as f32)), 0.0f, 1.0f)
+        val fg = ColorArgb.lerpColor(ctx.colors.onSurfaceVariant, ctx.colors.onSecondaryContainer, focus)
+        val filled = focus > 0.5f
+        KoraIcons.draw(canvas, symId, filled, tabCx, iconY, iconSz, fg)
+        labelPaint.setColor(fg)
+        canvas.drawText(label, tabCx, labelY, labelPaint)
+
+        if badge > 0:
+            val bText = badge > 99 ? "99+" : JString.valueOf(badge)
+            val bh = ctx.dp(16.0f)
+            val wantBw = badgeTextPaint.measureText(bText) + ctx.dp(8.0f)
+            val bw = wantBw > bh ? wantBw : bh
+            val bcx = tabCx + ctx.dp(12.0f)
+            val bcy = iconY - ctx.dp(7.0f)
+            badgePaint.setColor(ctx.colors.error)
+            badgeRect.left = bcx - bw * 0.5f
+            badgeRect.top = bcy - bh * 0.5f
+            badgeRect.right = bcx + bw * 0.5f
+            badgeRect.bottom = bcy + bh * 0.5f
+            canvas.drawRoundRect(badgeRect, bh * 0.5f, bh * 0.5f, badgePaint)
+            val bfm = badgeTextPaint.getFontMetrics()
+            val by = bcy - (bfm.ascent + bfm.descent) * 0.5f
+            badgeTextPaint.setColor(ctx.colors.onError)
+            canvas.drawText(bText, bcx, by, badgeTextPaint)
+
+    override fn onTouch(ctx: KoraContext, nodeId: i32, action: i32, x: f32, y: f32, rawX: f32, rawY: f32) -> bool:
+        val w = lastW > 1.0f ? lastW : ctx.dp(280.0f)
+        val pad = ctx.dp(6.0f)
+        val tabW = computeTabW(ctx, w)
+        val tab0Cx = pad + tabW * 0.5f
+        val slop = ctx.dp(6.0f)
+
+        if action == 0:
+            pressedDown = true
+            dragging = false
+            animating = false
+            dragStretch = 0.0f
+            vel = 0.0f
+            velX = 0.0f
+            downX = x
+            lastX = x
+            lastNs = System.nanoTime()
+            val pCx = pillCenterX(ctx, pos, w)
+            if Math.abs(x - pCx) <= tabW * 0.5f:
+                grabOffsetX = x - pCx
+            else:
+                grabOffsetX = 0.0f
+            return true
+
+        if action == 2:
+            if !pressedDown:
+                return false
+            val nowNs = System.nanoTime()
+            val dtSec = ((nowNs - lastNs) as f32) * 0.000000001f
+            if dtSec > 0.001f && dtSec < 0.25f:
+                val instVel = (x - lastX) / dtSec
+                velX = velX * 0.45f + instVel * 0.55f
+            lastX = x
+            lastNs = nowNs
+
+            if !dragging && Math.abs(x - downX) > slop:
+                dragging = true
+
+            if dragging:
+                val rawPos = (x - grabOffsetX - tab0Cx) / tabW
+                pos = clampF(rawPos, -0.06f, 1.06f)
+                dragStretch = clampF(Math.abs(velX / tabW) * 0.012f, 0.0f, 0.05f)
+                ctx.markDirty(nodeId, NodePool.DF_DRAW)
+                ctx.requestFrame()
+            return true
+
+        if action == 1 || action == 3:
+            if !pressedDown:
+                return false
+            pressedDown = false
+            dragStretch = 0.0f
+            val wasDrag = dragging
+            dragging = false
+
+            var target = selectedIndex
+            var initVel = 0.0f
+            if action == 1:
+                if wasDrag:
+                    val velTabs = velX / tabW
+                    val projected = pos + velTabs * 0.14f
+                    target = projected >= 0.5f ? 1 : 0
+                    initVel = velTabs
+                else:
+                    target = x < w * 0.5f ? 0 : 1
+
+            val prevSel = selectedIndex
+            selectedIndex = target
+            animateTo(ctx, nodeId, target, initVel)
+            if action == 1 && target != prevSel && onSelect != null:
+                onSelect.onSelected(target)
+            return true
+
+        return false
+
+    override fn onClick(ctx: KoraContext, nodeId: i32) -> void:
+        return
+
+    @kora_frame_hot
+    override fn onTick(ctx: KoraContext, nodeId: i32, dtSec: f32) -> bool:
+        if !animating:
+            return false
+        val dt = clampF(dtSec, 0.001f, 0.032f)
+        val stiffness = 380.0f
+        val damping = 34.0f
+        val acc = (targetPos - pos) * stiffness - vel * damping
+        vel += acc * dt
+        pos += vel * dt
+        if Math.abs(targetPos - pos) < 0.002f && Math.abs(vel) < 0.015f:
+            pos = targetPos
+            vel = 0.0f
+            animating = false
+        ctx.markDirty(nodeId, NodePool.DF_DRAW)
+        return animating
+
+    override fn onDetach(ctx: KoraContext, nodeId: i32) -> void:
+        animating = false
+        dragging = false
+        pressedDown = false

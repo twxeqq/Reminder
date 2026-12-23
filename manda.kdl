@@ -1,16 +1,25 @@
-project "Reminder" version="1.2.7" {
+project "Reminder" version="1.3.6" {
     sources "src"
     stubs "stubs/android.mstub" "stubs/java-core.mstub"
+    bundle "libs/kora_embed.dex"
     contracts "guard"
 
-    app "com.myworks.reminder" version-code=14 version-name="1.2.7" {
+    plugin "libs/kora_plugin.wasm" {
+        abi 1
+        phases "map-foreign" "frontend" "check" "lower" "pack"
+        attrs "kora_component" "kora_state" "kora_preview" "kora_draw" "kora_measure" "kora_frame_hot" "kora_error_boundary"
+        file-exts ".kora"
+        options "previews" "strict-tokens" "error-boundaries"
+        needs "sdk-read" "manifest-emit" "res-emit"
+    }
+
+    app "com.myworks.reminder" version-code=22 version-name="1.3.6" {
         label "Напоминания"
-        min-sdk 28
+        min-sdk 31
         target-sdk 36
         icon "res/drawable/ic_launcher.png"
         theme "0x010302e3"
         res "res"
-        assets "assets"
         output "dist/reminder.apk"
     }
 }
