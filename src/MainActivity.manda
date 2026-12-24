@@ -304,10 +304,11 @@ class ReminderRootDelegate implements NodeDelegate:
             Md3eStyle.measureChild(ctx, activity.fabMenuId, WidthBounds.exact(fw > 0 ? fw : 1), HeightBounds.exact(fh > 0 ? fh : 1))
         val rawSheetH = h - imeB
         val safeSheetH = rawSheetH > 0 ? rawSheetH : 1
+        val extraB = sysB > imeB ? sysB - imeB : 0
         if activity.noteSheet != null:
-            activity.noteSheet.updateImeExpansion(imeProg, safeSheetH, topPad)
+            activity.noteSheet.updateImeExpansion(imeProg, safeSheetH, topPad, extraB)
         if activity.plainSheet != null:
-            activity.plainSheet.updateImeExpansion(imeProg, safeSheetH, topPad)
+            activity.plainSheet.updateImeExpansion(imeProg, safeSheetH, topPad, extraB)
         if activity.langSheetId >= 0:
             Md3eStyle.measureChild(ctx, activity.langSheetId, WidthBounds.exact(w), HeightBounds.exact(h))
         if activity.noteSheetId >= 0:
@@ -367,10 +368,11 @@ class ReminderRootDelegate implements NodeDelegate:
 
         val rawSheetH = h - imeB
         val safeSheetH = rawSheetH > 0 ? rawSheetH : 1
+        val extraB = sysB > imeB ? sysB - imeB : 0
         if activity.noteSheet != null:
-            activity.noteSheet.updateImeExpansion(imeProg, safeSheetH, topPad)
+            activity.noteSheet.updateImeExpansion(imeProg, safeSheetH, topPad, extraB)
         if activity.plainSheet != null:
-            activity.plainSheet.updateImeExpansion(imeProg, safeSheetH, topPad)
+            activity.plainSheet.updateImeExpansion(imeProg, safeSheetH, topPad, extraB)
         if activity.langSheetId >= 0:
             placeChild(ctx, activity.langSheetId, 0, 0, w, h)
         if activity.noteSheetId >= 0:
@@ -1087,7 +1089,7 @@ class MainActivity extends Activity implements ReminderEditorCallback, PlainNote
             if self.isAnyDialogOrLangVisible() || (self.plainSheet != null && self.plainSheet.isVisible()):
                 self.retryImeAutoOpen(gen)
                 return
-            if checkOpen && self.noteSheet.openFrac() < KoraNoteSheet.BASE_PARTIAL * 0.88f:
+            if checkOpen && self.noteSheet.openFrac() < self.noteSheet.openGateFrac():
                 self.retryImeAutoOpen(gen)
                 return
             if !self.noteSheet.isFocusTargetReady():
@@ -1108,7 +1110,7 @@ class MainActivity extends Activity implements ReminderEditorCallback, PlainNote
             if self.isAnyDialogOrLangVisible():
                 self.retryImeAutoOpen(gen)
                 return
-            if checkOpen && self.plainSheet.openFrac() < KoraPlainNoteSheet.BASE_PARTIAL * 0.88f:
+            if checkOpen && self.plainSheet.openFrac() < self.plainSheet.openGateFrac():
                 self.retryImeAutoOpen(gen)
                 return
             if !self.plainSheet.isFocusTargetReady():
@@ -1343,9 +1345,21 @@ class MainActivity extends Activity implements ReminderEditorCallback, PlainNote
         val ctx = self.koraCtx
         if ctx != null && self.timeDialogId >= 0:
             val safeMin = (curMinutes >= 0 && curMinutes < 1440) ? curMinutes : DateUtils.currentMinutesOfDay()
+            val h = safeMin / 60
+            val m = safeMin % 60
             val del = ctx.pool.getDelegate(self.timeDialogId) as TimePickerDialogDelegate
             if del != null:
-                del.setTime(ctx, safeMin / 60, safeMin % 60, false)
+                ctx.springs.cancelSlot(self.timeDialogId, TimePickerDialogDelegate.SLOT_ANGLE)
+                ctx.springs.cancelSlot(self.timeDialogId, TimePickerDialogDelegate.SLOT_SCROLL_H)
+                ctx.springs.cancelSlot(self.timeDialogId, TimePickerDialogDelegate.SLOT_SCROLL_M)
+                ctx.springs.cancelSlot(self.timeDialogId, TimePickerDialogDelegate.SLOT_SCROLL_AP)
+                del.angleHandle = -1
+                del.scrollHourHandle = -1
+                del.scrollMinHandle = -1
+                del.scrollApHandle = -1
+                del.selectingMinutes = false
+                del.setTime(ctx, h, m, true)
+                del.pushToBackingPicker(ctx)
             TimePickerDialog.show(ctx, self.timeDialogId)
 
     override fn onDatePicked(dateKey: String) -> void:

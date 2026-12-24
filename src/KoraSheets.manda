@@ -1,17 +1,19 @@
 package com.myworks.reminder
 
 import android.content.Context
-import android.graphics: PorterDuff$Mode as PorterDuffMode, PorterDuffColorFilter
+import android.graphics: Canvas, Paint, PorterDuff$Mode as PorterDuffMode, PorterDuffColorFilter, Typeface
+import android.text: Layout, Layout$Alignment as LayoutAlignment, StaticLayout, StaticLayout$Builder as StaticLayoutBuilder, TextPaint
 import android.view.View
 import android.view.inputmethod.InputMethodManager
 import android.widget.EditText
-import java.lang.Math
+import java.lang: Float as JFloat, Math
 import kora:
-    core: KoraContext, NodePool
+    core: KoraContext, KoraHostView, NodeDelegate, NodePool, Size2i
     gfx.Symbol
-    layout: KoraLayout, KoraScroll
-    md3e: Button, Chip, Icon, IconButton, KoraTextFieldDelegate, Md3eStyle, ModalBottomSheet, ModalBottomSheetDelegate, Surface, Text, TextField, TextFieldState
+    layout: KoraLayout
+    md3e: Button, Icon, IconButton, KoraTextFieldDelegate, Md3eStyle, ModalBottomSheet, ModalBottomSheetDelegate, Surface, Text, TextField, TextFieldState
     motion.MotionScheme
+    tokens.ColorArgb
 
 interface ReminderEditorCallback:
     fn onNoteSaved(title: String, dateKey: String, timeMinutes: i32, existing: NoteItem) -> void
@@ -25,6 +27,186 @@ interface PlainNoteEditorCallback:
 
 interface LangSheetCallback:
     fn onLanguageSelected(mode: String) -> void
+
+# Draws TextField value at exact EditText bounds whenever KoraHostView hides the native island view (e.g. under dialogs)
+class MirrorTextFieldDelegate implements NodeDelegate:
+    var inner: KoraTextFieldDelegate = null
+    var customPlaceholder: bool = false
+    var mirrorPaint: TextPaint = TextPaint(Paint.ANTI_ALIAS_FLAG)
+    var phPaint: TextPaint = TextPaint(Paint.ANTI_ALIAS_FLAG)
+    var cachedLayout: StaticLayout = null
+    var cachedText: String = ""
+    var cachedWidth: i32 = -1
+    var cachedSingleLine: bool = false
+    var cachedColor: i32 = 0
+    var cachedTypeface: Typeface = null
+    var cachedTextSize: f32 = -1.0f
+    var cachedLetterSpacing: f32 = 0.0f
+    var cachedLineExtra: f32 = 0.0f
+    var cachedLineMult: f32 = 1.0f
+
+    init(inner: KoraTextFieldDelegate, customPlaceholder: bool):
+        self.inner = inner
+        self.customPlaceholder = customPlaceholder
+
+    fn getFallbackLayout(edit: EditText, txt: String, layoutW: i32, singleLine: bool) -> StaticLayout:
+        val textSize = edit.getTextSize()
+        val color = edit.getCurrentTextColor()
+        val tf = edit.getTypeface()
+        val letterSp = edit.getLetterSpacing()
+        val lineExtra = edit.getLineSpacingExtra()
+        val lineMult = edit.getLineSpacingMultiplier()
+        var same = self.cachedLayout != null && self.cachedWidth == layoutW && self.cachedSingleLine == singleLine && self.cachedColor == color && self.cachedTypeface == tf
+        if same:
+            same = Math.abs(self.cachedTextSize - textSize) < 0.01f && Math.abs(self.cachedLetterSpacing - letterSp) < 0.0001f && Math.abs(self.cachedLineExtra - lineExtra) < 0.01f && Math.abs(self.cachedLineMult - lineMult) < 0.0001f && self.cachedText.equals(txt)
+        if !same:
+            val tp = self.mirrorPaint
+            tp.setTextSize(textSize)
+            tp.setColor(color)
+            tp.setTypeface(tf)
+            tp.setLetterSpacing(letterSp)
+            val b = StaticLayoutBuilder.obtain(txt, 0, txt.length(), tp, layoutW)
+            b.setAlignment(LayoutAlignment.ALIGN_NORMAL)
+            b.setIncludePad(false)
+            b.setLineSpacing(lineExtra, lineMult)
+            b.setMaxLines(singleLine ? 1 : 4)
+            self.cachedLayout = b.build()
+            self.cachedText = txt
+            self.cachedWidth = layoutW
+            self.cachedSingleLine = singleLine
+            self.cachedColor = color
+            self.cachedTypeface = tf
+            self.cachedTextSize = textSize
+            self.cachedLetterSpacing = letterSp
+            self.cachedLineExtra = lineExtra
+            self.cachedLineMult = lineMult
+        return self.cachedLayout
+
+    @kora_measure
+    override fn onMeasure(ctx: KoraContext, nodeId: i32, wBounds: i64, hBounds: i64) -> i64:
+        return self.inner != null ? self.inner.onMeasure(ctx, nodeId, wBounds, hBounds) : Size2i.of(0, 0)
+
+    override fn onLayout(ctx: KoraContext, nodeId: i32, w: i32, h: i32) -> void:
+        if self.inner != null:
+            self.inner.onLayout(ctx, nodeId, w, h)
+
+    @kora_draw
+    override fn onDraw(ctx: KoraContext, nodeId: i32, canvas: Canvas, w: f32, h: f32) -> void:
+        if self.inner == null:
+            return
+        self.inner.onDraw(ctx, nodeId, canvas, w, h)
+        val edit = self.inner.editView
+        val st = self.inner.state
+        if canvas == null || st == null:
+            return
+        val txt = st.getValue()
+        val isEmpty = (txt == null || txt.isEmpty())
+        if isEmpty:
+            if self.customPlaceholder:
+                val lbl = st.label
+                if lbl != null && !lbl.isEmpty():
+                    ctx.typeScale.applyToPaint(self.phPaint, ctx.typeScale.bodyLarge, ctx.density, ctx.fontScale)
+                    self.phPaint.setColor(ColorArgb.withAlpha(ctx.colors.onSurfaceVariant, 0.82f))
+                    var px = ctx.dp(16.0f)
+                    var pyTop = ctx.dp(22.0f)
+                    val phHost = self.inner.hostNodeId
+                    if phHost >= 0 && ctx.pool.isValid(phHost):
+                        px = ctx.pool.x[phHost]
+                        pyTop = ctx.pool.y[phHost]
+                    val fm = self.phPaint.getFontMetrics()
+                    val baseline = pyTop + ctx.dp(4.0f) - fm.ascent
+                    canvas.drawText(lbl, px, baseline, self.phPaint)
+            return
+        if edit == null:
+            return
+        val hId = self.inner.hostNodeId
+        if hId < 0 || !ctx.pool.isValid(hId):
+            return
+        val rx = ctx.pool.x[hId]
+        val ry = ctx.pool.y[hId]
+        val rw = ctx.pool.w[hId]
+        val rh = ctx.pool.h[hId]
+        if rw <= 0.0f || rh <= 0.0f:
+            return
+        if !ctx.pool.hasFlag(hId, NodePool.NF_VISIBLE) || ctx.pool.alpha[hId] <= 0.001f:
+            return
+        var isOccluded = false
+        val host = ctx.hostView as KoraHostView
+        if host != null:
+            val packed = ctx.pool.localToRootOffset(hId)
+            val lx = JFloat.intBitsToFloat((packed >> 32) as i32) as i32
+            val ly = JFloat.intBitsToFloat(packed as i32) as i32
+            isOccluded = host.isOccludedByLaterSibling(ctx.pool, hId, lx, ly, lx + (rw as i32), ly + (rh as i32))
+        if self.inner.attached && edit.isAttachedToWindow() && host != null:
+            if !isOccluded:
+                return
+        elif !isOccluded && edit.getVisibility() == View.VISIBLE:
+            return
+        val padL = edit.getCompoundPaddingLeft() as f32
+        val padT = edit.getCompoundPaddingTop() as f32
+        val padR = edit.getCompoundPaddingRight() as f32
+        val padB = edit.getCompoundPaddingBottom() as f32
+        val boxL = rx + padL
+        val boxT = ry + padT
+        val boxR = (rx + rw) - padR
+        val boxB = (ry + rh) - padB
+        val boxW = boxR - boxL
+        val boxH = boxB - boxT
+        if boxW <= 0.0f || boxH <= 0.0f:
+            return
+        val singleLine = st.singleLine
+        val layout: Layout = edit.getLayout()
+        var canUseEditLayout = layout != null && layout.getLineCount() > 0 && layout.getText() != null
+        if canUseEditLayout:
+            canUseEditLayout = (st.isSecure || layout.getText().length() == txt.length()) && (singleLine || Math.abs((layout.getWidth() as f32) - boxW) <= 1.5f)
+        val saveCount = canvas.save()
+        canvas.clipRect(boxL, boxT, boxR, boxB)
+        if canUseEditLayout:
+            val lh = layout.getHeight() as f32
+            val dy = singleLine ? (boxT + (boxH > lh ? (boxH - lh) * 0.5f : 0.0f)) : boxT
+            val sx = edit.getScrollX() as f32
+            val sy = edit.getScrollY() as f32
+            canvas.translate(boxL - sx, dy - sy)
+            val lp = layout.getPaint()
+            val curColor = edit.getCurrentTextColor()
+            var prevColor = curColor
+            var changedColor = false
+            if lp != null && lp.getColor() != curColor:
+                prevColor = lp.getColor()
+                lp.setColor(curColor)
+                changedColor = true
+            layout.draw(canvas)
+            if changedColor:
+                lp.setColor(prevColor)
+        elif !st.isSecure:
+            val rawW = boxW as i32
+            val layoutW = rawW > 1 ? rawW : 1
+            val fb = self.getFallbackLayout(edit, txt, layoutW, singleLine)
+            if fb != null:
+                val lh = fb.getHeight() as f32
+                val dy = singleLine ? (boxT + (boxH > lh ? (boxH - lh) * 0.5f : 0.0f)) : boxT
+                canvas.translate(boxL, dy)
+                fb.draw(canvas)
+        canvas.restoreToCount(saveCount)
+
+    override fn onTouch(ctx: KoraContext, nodeId: i32, action: i32, x: f32, y: f32, rawX: f32, rawY: f32) -> bool:
+        return self.inner != null ? self.inner.onTouch(ctx, nodeId, action, x, y, rawX, rawY) : false
+
+    override fn onClick(ctx: KoraContext, nodeId: i32) -> void:
+        if self.inner != null:
+            self.inner.onClick(ctx, nodeId)
+
+    @kora_frame_hot
+    override fn onTick(ctx: KoraContext, nodeId: i32, dtSec: f32) -> bool:
+        return self.inner != null ? self.inner.onTick(ctx, nodeId, dtSec) : false
+
+    override fn onDetach(ctx: KoraContext, nodeId: i32) -> void:
+        self.cachedLayout = null
+        self.cachedText = ""
+        self.cachedTypeface = null
+        self.cachedWidth = -1
+        if self.inner != null:
+            self.inner.onDetach(ctx, nodeId)
 
 # Borderless Kora ModalBottomSheet for switching RU / EN / System language
 class KoraLangSheet:
@@ -126,7 +308,7 @@ class KoraLangSheet:
 
 # Borderless Kora ModalBottomSheet for creating/editing timed reminders
 class KoraNoteSheet:
-    static const BASE_PARTIAL: f32 = 0.50f
+    static const BASE_PARTIAL: f32 = 0.40f
     static const EXPANDED_FRAC: f32 = 0.88f
 
     var ctx: KoraContext
@@ -142,6 +324,8 @@ class KoraNoteSheet:
     var dateBtnId: i32 = -1
     var timeBtnId: i32 = -1
     var lastSpringImeTarget: f32 = -1.0f
+    var contentColId: i32 = -1
+    var lastExtraBottomPx: f32 = 0.0f
 
     init(ctx: KoraContext, cb: ReminderEditorCallback):
         self.ctx = ctx
@@ -182,6 +366,14 @@ class KoraNoteSheet:
         if del == null || del.detent == ModalBottomSheetDelegate.DETENT_DISMISSED:
             return 0.0f
         return del.currentFrac(ctx)
+
+    fn openGateFrac() -> f32:
+        if self.sheetId < 0 || !ctx.pool.isValid(self.sheetId):
+            return KoraNoteSheet.BASE_PARTIAL * 0.88f
+        val del = ctx.pool.getDelegate(self.sheetId) as ModalBottomSheetDelegate
+        if del == null:
+            return KoraNoteSheet.BASE_PARTIAL * 0.88f
+        return del.partialFraction * 0.88f
 
     fn isDragging() -> bool:
         if self.sheetId < 0 || !ctx.pool.isValid(self.sheetId):
@@ -237,12 +429,30 @@ class KoraNoteSheet:
             return true
         return imm.showSoftInput(edit, InputMethodManager.SHOW_IMPLICIT)
 
-    fn updateImeExpansion(imeFrac: f32, sheetH: i32, topPad: i32) -> void:
-        if self.sheetId < 0 || !ctx.pool.isValid(self.sheetId) || sheetH <= 0:
+    fn desiredHeightDp() -> f32:
+        # Verified in libs/kora_embed.dex: ButtonDelegate & IconButtonDelegate enforce 48dp min touch height
+        # 48 handle + 4 padT + header (32 create / 48 edit) + 12 + 96 field (+20 err) + 12 + 48 dt + 12 + 48 act + 16 padB
+        # => 328dp create / 344dp edit / 348dp create+err / 364dp edit+err (+4dp safety margin)
+        var h = 332.0f
+        if self.existing != null:
+            h += 16.0f
+        if self.textState != null && self.textState.supportingText.length() > 0:
+            h += 20.0f
+        return h
+
+    fn updateImeExpansion(imeFrac: f32, sheetH: i32, topPad: i32, extraBottom: i32) -> void:
+        if self.sheetId < 0 || !ctx.pool.isValid(self.sheetId) || sheetH <= 0 || (sheetH as f32) < ctx.dp(120.0f):
             return
         val del = ctx.pool.getDelegate(self.sheetId) as ModalBottomSheetDelegate
         if del == null || del.detent != ModalBottomSheetDelegate.DETENT_PARTIAL || del.dragActive:
             return
+        val safeExtraB = extraBottom > 0 ? extraBottom : 0
+        self.lastExtraBottomPx = safeExtraB as f32
+        if self.contentColId >= 0 && ctx.pool.isValid(self.contentColId):
+            val nextPadB = ctx.dp(16.0f) + self.lastExtraBottomPx
+            if Math.abs(ctx.pool.padB[self.contentColId] - nextPadB) > 0.5f:
+                ctx.pool.padB[self.contentColId] = nextPadB
+                ctx.pool.markDirty(self.contentColId, (NodePool.DF_MEASURE | NodePool.DF_LAYOUT | NodePool.DF_DRAW))
         var p = imeFrac
         if p < 0.0f:
             p = 0.0f
@@ -254,26 +464,28 @@ class KoraNoteSheet:
             imeMax = KoraNoteSheet.EXPANDED_FRAC
         if imeMax < 0.48f:
             imeMax = 0.48f
-        # Size sheet snugly to its real content (~384dp incl. 48dp handle) instead of stretching to 88%
-        var target = ctx.dp(384.0f) / safeH
+        var target = (ctx.dp(self.desiredHeightDp()) + self.lastExtraBottomPx) / safeH
         if target > imeMax:
             target = imeMax
-        if target < 0.46f:
-            target = 0.46f
-        if p <= 0.001f && target > KoraNoteSheet.BASE_PARTIAL:
-            target = KoraNoteSheet.BASE_PARTIAL
+        if target < 0.36f:
+            target = 0.36f
         if Math.abs(del.partialFraction - target) > 0.0005f:
             del.partialFraction = target
         if ctx.springs.isSettled(del.fracHandle):
             self.lastSpringImeTarget = -1.0f
             if p > 0.001f || Math.abs(ctx.springs.getValue(del.fracHandle, target) - target) > 0.001f:
                 del.fracHandle = -1
-        elif Math.abs(target - self.lastSpringImeTarget) > 0.015f:
-            self.lastSpringImeTarget = target
+        else:
             val cur = del.currentFrac(ctx)
-            val m = ctx.motionScheme != null ? ctx.motionScheme : MotionScheme.expressive()
-            val damp = m.defaultSpatialDamping < 0.86f ? 0.86f : m.defaultSpatialDamping
-            del.fracHandle = ctx.springs.animate(self.sheetId, ModalBottomSheetDelegate.SLOT_FRAC, cur, target, m.defaultSpatialStiffness, damp)
+            if p > 0.001f && cur >= target * 0.88f && Math.abs(target - cur) <= ctx.dp(16.0f) / safeH:
+                ctx.springs.cancelSlot(self.sheetId, ModalBottomSheetDelegate.SLOT_FRAC)
+                del.fracHandle = -1
+                self.lastSpringImeTarget = -1.0f
+            elif Math.abs(target - self.lastSpringImeTarget) > 0.001f:
+                self.lastSpringImeTarget = target
+                val m = ctx.motionScheme != null ? ctx.motionScheme : MotionScheme.expressive()
+                val damp = m.defaultSpatialDamping < 0.86f ? 0.86f : m.defaultSpatialDamping
+                del.fracHandle = ctx.springs.animate(self.sheetId, ModalBottomSheetDelegate.SLOT_FRAC, cur, target, m.defaultSpatialStiffness, damp)
 
     fn open(initialDateKey: String, existing: NoteItem) -> void:
         self.existing = existing
@@ -324,26 +536,6 @@ class KoraNoteSheet:
         if self.timeBtnId >= 0 && ctx.pool.isValid(self.timeBtnId):
             Button.setLabel(ctx, self.timeBtnId, DateUtils.formatTime(self.draftMinutes))
 
-    fn applyPreset(idx: i32) -> void:
-        val today = DateUtils.todayKey()
-        val nowMin = DateUtils.currentMinutesOfDay()
-        if idx == 0:
-            val total = nowMin + 10
-            self.draftDateKey = total >= 1440 ? DateUtils.addDaysKey(today, 1) : today
-            self.draftMinutes = total % 1440
-        elif idx == 1:
-            val total = nowMin + 60
-            self.draftDateKey = total >= 1440 ? DateUtils.addDaysKey(today, 1) : today
-            self.draftMinutes = total % 1440
-        elif idx == 2:
-            self.draftDateKey = today
-            self.draftMinutes = 19 * 60
-        else:
-            self.draftDateKey = DateUtils.addDaysKey(today, 1)
-            self.draftMinutes = 9 * 60
-        self.setDraftDate(self.draftDateKey)
-        self.setDraftTime(self.draftMinutes / 60, self.draftMinutes % 60)
-
     fn deleteClicked() -> void:
         self.dismiss()
         if self.cb != null:
@@ -378,7 +570,8 @@ class KoraNoteSheet:
         val col = KoraLayout.column(ctx, 12.0f, 0.0f, NodePool.AL_STRETCH, || => {
             self.buildNoteBody(ru, st)
         })
-        ctx.pool.setPadding(col, 0.0f, ctx.dp(4.0f), 0.0f, ctx.dp(16.0f))
+        self.contentColId = col
+        ctx.pool.setPadding(col, ctx.dp(20.0f), ctx.dp(4.0f), ctx.dp(20.0f), ctx.dp(16.0f) + self.lastExtraBottomPx)
         ctx.popParent()
         ctx.markDirty(self.bodyHostId, (NodePool.DF_MEASURE | NodePool.DF_LAYOUT | NodePool.DF_DRAW))
         if self.sheetId >= 0:
@@ -396,35 +589,25 @@ class KoraNoteSheet:
             del.borderPaint.setColorFilter(cf)
         if del.indicatorPaint != null:
             del.indicatorPaint.setColorFilter(cf)
+        if del.labelPaint != null:
+            del.labelPaint.setColorFilter(cf)
+        ctx.pool.setDelegate(tfId, MirrorTextFieldDelegate(del, true))
 
     fn buildNoteBody(ru: bool, st: TextFieldState) -> void:
-        val hdrRow = KoraLayout.row(ctx, 8.0f, 0.0f, NodePool.AL_SPACE_BETWEEN, NodePool.AL_CENTER, || => {
+        KoraLayout.row(ctx, 8.0f, 0.0f, NodePool.AL_SPACE_BETWEEN, NodePool.AL_CENTER, || => {
             self.buildNoteHeaderContent(ru)
         })
-        ctx.pool.setPadding(hdrRow, ctx.dp(20.0f), 0.0f, ctx.dp(20.0f), 0.0f)
 
-        val fieldWrap = KoraLayout.column(ctx, 0.0f, 0.0f, NodePool.AL_STRETCH, null)
-        ctx.pool.setPadding(fieldWrap, ctx.dp(20.0f), 0.0f, ctx.dp(20.0f), 0.0f)
-        ctx.pushParent(fieldWrap)
         val tfId = TextField.tonal(ctx, st, -2.0f, 20.0f)
         self.stripFieldBorder(tfId)
-        ctx.popParent()
 
-        val dtRow = KoraLayout.row(ctx, 8.0f, 0.0f, NodePool.AL_CENTER, NodePool.AL_CENTER, || => {
+        KoraLayout.row(ctx, 8.0f, 0.0f, NodePool.AL_CENTER, NodePool.AL_CENTER, || => {
             self.buildDateTimeButtons(ru)
         })
-        ctx.pool.setPadding(dtRow, ctx.dp(20.0f), 0.0f, ctx.dp(20.0f), 0.0f)
 
-        # Bound horizontal KoraScroll height so it doesn't swallow the sheet height and push actions offscreen
-        val pScroll = KoraScroll.create(ctx, false, || => {
-            self.buildPresetRow(ru)
-        })
-        ctx.pool.setSize(pScroll, -2.0f, ctx.dp(40.0f))
-
-        val actRow = KoraLayout.row(ctx, 8.0f, 0.0f, NodePool.AL_END, NodePool.AL_CENTER, || => {
+        KoraLayout.row(ctx, 8.0f, 0.0f, NodePool.AL_SPACE_BETWEEN, NodePool.AL_CENTER, || => {
             self.buildNoteActions(ru)
         })
-        ctx.pool.setPadding(actRow, ctx.dp(20.0f), 0.0f, ctx.dp(20.0f), 0.0f)
 
     fn buildNoteHeaderContent(ru: bool) -> void:
         val editTitle = ru ? "Редактировать дело" : "Edit reminder"
@@ -452,30 +635,6 @@ class KoraNoteSheet:
         KoraLayout.setWeight(ctx, tmId, 1.0f)
         self.timeBtnId = tmId
 
-    fn buildPresetRow(ru: bool) -> void:
-        val row = KoraLayout.row(ctx, 6.0f, 0.0f, NodePool.AL_START, NodePool.AL_CENTER, || => {
-            self.buildPresetChips(ru)
-        })
-        ctx.pool.setPadding(row, ctx.dp(20.0f), 0.0f, ctx.dp(20.0f), 0.0f)
-
-    fn buildPresetChips(ru: bool) -> void:
-        val l0 = ru ? "+10 мин" : "+10 min"
-        val l1 = ru ? "+1 час" : "+1 hr"
-        val l2 = "19:00"
-        val l3 = ru ? "Завтра 09:00" : "Tomorrow 09:00"
-        Chip.suggestion(ctx, l0, -1, || => {
-            self.applyPreset(0)
-        }, true)
-        Chip.suggestion(ctx, l1, -1, || => {
-            self.applyPreset(1)
-        }, true)
-        Chip.suggestion(ctx, l2, -1, || => {
-            self.applyPreset(2)
-        }, true)
-        Chip.suggestion(ctx, l3, -1, || => {
-            self.applyPreset(3)
-        }, true)
-
     fn buildNoteActions(ru: bool) -> void:
         val cancelLbl = ru ? "Отмена" : "Cancel"
         val saveLbl = ru ? "Сохранить" : "Save"
@@ -500,7 +659,7 @@ class KoraNoteSheet:
 
 # Borderless Kora ModalBottomSheet with 2026 connected tonal inputs for plain notes
 class KoraPlainNoteSheet:
-    static const BASE_PARTIAL: f32 = 0.46f
+    static const BASE_PARTIAL: f32 = 0.40f
     static const EXPANDED_FRAC: f32 = 0.90f
 
     var ctx: KoraContext
@@ -513,6 +672,8 @@ class KoraPlainNoteSheet:
     var bodyState: TextFieldState = null
     var focusBodyOnCreate: bool = true
     var lastSpringImeTarget: f32 = -1.0f
+    var contentColId: i32 = -1
+    var lastExtraBottomPx: f32 = 0.0f
 
     init(ctx: KoraContext, cb: PlainNoteEditorCallback):
         self.ctx = ctx
@@ -553,6 +714,14 @@ class KoraPlainNoteSheet:
         if del == null || del.detent == ModalBottomSheetDelegate.DETENT_DISMISSED:
             return 0.0f
         return del.currentFrac(ctx)
+
+    fn openGateFrac() -> f32:
+        if self.sheetId < 0 || !ctx.pool.isValid(self.sheetId):
+            return KoraPlainNoteSheet.BASE_PARTIAL * 0.88f
+        val del = ctx.pool.getDelegate(self.sheetId) as ModalBottomSheetDelegate
+        if del == null:
+            return KoraPlainNoteSheet.BASE_PARTIAL * 0.88f
+        return del.partialFraction * 0.88f
 
     fn isDragging() -> bool:
         if self.sheetId < 0 || !ctx.pool.isValid(self.sheetId):
@@ -616,12 +785,31 @@ class KoraPlainNoteSheet:
             return true
         return imm.showSoftInput(edit, InputMethodManager.SHOW_IMPLICIT)
 
-    fn updateImeExpansion(imeFrac: f32, sheetH: i32, topPad: i32) -> void:
-        if self.sheetId < 0 || !ctx.pool.isValid(self.sheetId) || sheetH <= 0:
+    fn desiredHeightDp() -> f32:
+        # Verified in libs/kora_embed.dex: ButtonDelegate & IconButtonDelegate enforce 48dp min touch height;
+        # KoraTextFieldDelegate is 56dp singleLine / 96dp multiLine / +20dp with supportingText; handle is 48dp
+        # 48 handle + 4 padT + header (32 create / 48 edit) + 12 + 56 title + 3 gap + 96 body (+20 err) + 12 + 48 act + 16 padB
+        # => 327dp create / 343dp edit / 347dp create+err / 363dp edit+err (+4dp safety margin)
+        var h = 331.0f
+        if self.existing != null:
+            h += 16.0f
+        if self.bodyState != null && self.bodyState.supportingText.length() > 0:
+            h += 20.0f
+        return h
+
+    fn updateImeExpansion(imeFrac: f32, sheetH: i32, topPad: i32, extraBottom: i32) -> void:
+        if self.sheetId < 0 || !ctx.pool.isValid(self.sheetId) || sheetH <= 0 || (sheetH as f32) < ctx.dp(120.0f):
             return
         val del = ctx.pool.getDelegate(self.sheetId) as ModalBottomSheetDelegate
         if del == null || del.detent != ModalBottomSheetDelegate.DETENT_PARTIAL || del.dragActive:
             return
+        val safeExtraB = extraBottom > 0 ? extraBottom : 0
+        self.lastExtraBottomPx = safeExtraB as f32
+        if self.contentColId >= 0 && ctx.pool.isValid(self.contentColId):
+            val nextPadB = ctx.dp(16.0f) + self.lastExtraBottomPx
+            if Math.abs(ctx.pool.padB[self.contentColId] - nextPadB) > 0.5f:
+                ctx.pool.padB[self.contentColId] = nextPadB
+                ctx.pool.markDirty(self.contentColId, (NodePool.DF_MEASURE | NodePool.DF_LAYOUT | NodePool.DF_DRAW))
         var p = imeFrac
         if p < 0.0f:
             p = 0.0f
@@ -631,27 +819,30 @@ class KoraPlainNoteSheet:
         var imeMax = (safeH - (topPad as f32) - ctx.dp(8.0f)) / safeH
         if imeMax > KoraPlainNoteSheet.EXPANDED_FRAC:
             imeMax = KoraPlainNoteSheet.EXPANDED_FRAC
-        if imeMax < 0.46f:
-            imeMax = 0.46f
-        var target = ctx.dp(344.0f) / safeH
+        if imeMax < 0.48f:
+            imeMax = 0.48f
+        var target = (ctx.dp(self.desiredHeightDp()) + self.lastExtraBottomPx) / safeH
         if target > imeMax:
             target = imeMax
-        if target < 0.44f:
-            target = 0.44f
-        if p <= 0.001f && target > KoraPlainNoteSheet.BASE_PARTIAL:
-            target = KoraPlainNoteSheet.BASE_PARTIAL
+        if target < 0.36f:
+            target = 0.36f
         if Math.abs(del.partialFraction - target) > 0.0005f:
             del.partialFraction = target
         if ctx.springs.isSettled(del.fracHandle):
             self.lastSpringImeTarget = -1.0f
             if p > 0.001f || Math.abs(ctx.springs.getValue(del.fracHandle, target) - target) > 0.001f:
                 del.fracHandle = -1
-        elif Math.abs(target - self.lastSpringImeTarget) > 0.015f:
-            self.lastSpringImeTarget = target
+        else:
             val cur = del.currentFrac(ctx)
-            val m = ctx.motionScheme != null ? ctx.motionScheme : MotionScheme.expressive()
-            val damp = m.defaultSpatialDamping < 0.86f ? 0.86f : m.defaultSpatialDamping
-            del.fracHandle = ctx.springs.animate(self.sheetId, ModalBottomSheetDelegate.SLOT_FRAC, cur, target, m.defaultSpatialStiffness, damp)
+            if p > 0.001f && cur >= target * 0.88f && Math.abs(target - cur) <= ctx.dp(16.0f) / safeH:
+                ctx.springs.cancelSlot(self.sheetId, ModalBottomSheetDelegate.SLOT_FRAC)
+                del.fracHandle = -1
+                self.lastSpringImeTarget = -1.0f
+            elif Math.abs(target - self.lastSpringImeTarget) > 0.001f:
+                self.lastSpringImeTarget = target
+                val m = ctx.motionScheme != null ? ctx.motionScheme : MotionScheme.expressive()
+                val damp = m.defaultSpatialDamping < 0.86f ? 0.86f : m.defaultSpatialDamping
+                del.fracHandle = ctx.springs.animate(self.sheetId, ModalBottomSheetDelegate.SLOT_FRAC, cur, target, m.defaultSpatialStiffness, damp)
 
     fn open(existing: PlainNoteItem) -> void:
         self.existing = existing
@@ -709,7 +900,8 @@ class KoraPlainNoteSheet:
         val col = KoraLayout.column(ctx, 12.0f, 0.0f, NodePool.AL_STRETCH, || => {
             self.buildPlainBody(ru, tSt, bSt)
         })
-        ctx.pool.setPadding(col, ctx.dp(20.0f), ctx.dp(4.0f), ctx.dp(20.0f), ctx.dp(16.0f))
+        self.contentColId = col
+        ctx.pool.setPadding(col, ctx.dp(20.0f), ctx.dp(4.0f), ctx.dp(20.0f), ctx.dp(16.0f) + self.lastExtraBottomPx)
         ctx.popParent()
         ctx.markDirty(self.bodyHostId, (NodePool.DF_MEASURE | NodePool.DF_LAYOUT | NodePool.DF_DRAW))
         if self.sheetId >= 0:
@@ -726,7 +918,7 @@ class KoraPlainNoteSheet:
             self.buildPlainFields(tSt, bSt)
         })
 
-        KoraLayout.row(ctx, 8.0f, 0.0f, NodePool.AL_END, NodePool.AL_CENTER, || => {
+        KoraLayout.row(ctx, 8.0f, 0.0f, NodePool.AL_SPACE_BETWEEN, NodePool.AL_CENTER, || => {
             self.buildPlainActions(ru)
         })
 
@@ -752,6 +944,7 @@ class KoraPlainNoteSheet:
             del.borderPaint.setColorFilter(cf)
         if del.indicatorPaint != null:
             del.indicatorPaint.setColorFilter(cf)
+        ctx.pool.setDelegate(tfId, MirrorTextFieldDelegate(del, false))
 
     fn buildPlainFields(tSt: TextFieldState, bSt: TextFieldState) -> void:
         val tId = TextField.tonalConnected(ctx, tSt, 0, 2, -2.0f, 20.0f, 6.0f)
